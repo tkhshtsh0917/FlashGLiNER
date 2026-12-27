@@ -1,0 +1,65 @@
+[project]
+site_name = "FlashGLiNER"
+site_description = "Reduce host reads during GLiNER2 training and extraction."
+use_directory_urls = false
+copyright = "Apache License 2.0"
+extra_css = ["stylesheets/flashgliner.css"]
+nav = [
+  { "Overview" = "index.md" },
+  { "Install" = "install.md" },
+  { "Guides" = [
+    { "Models and attention" = "guides/compatibility.md" },
+    { "Extract relations and Records" = "guides/inference.md" },
+    { "Train with Records" = "guides/training.md" },
+  ] },
+  { "Reference" = [
+    { "Python API" = "reference/api.md" },
+    { "Verification" = "reference/verification.md" },
+    { "Sources and changes" = "reference/sources.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+logo = "assets/mark.svg"
+favicon = "assets/mark.svg"
+features = [
+  "navigation.sections",
+  "navigation.footer",
+  "navigation.top",
+  "toc.follow",
+  "content.code.copy",
+]
+
+[project.theme.font]
+text = "Inter"
+code = "JetBrains Mono"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.superfences = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.inlinehilite = {}
+pymdownx.snippets.base_path = ["."]
+pymdownx.snippets.check_paths = true

@@ -1,0 +1,79 @@
+# Install
+
+FlashGLiNER requires Python 3.11 or newer. The examples use Python 3.12 and a source checkout. The base package requests `gliner2[local]` and works without extra CUDA extensions.
+
+## Choose your environment
+
+**Existing environment or Colab.** If GLiNER2 **2.1.0, 2.2.0 or 2.2.2** is already installed, you can omit the example pin `"gliner2==2.2.2"`. From the source directory, preview your chosen install command with `--dry-run`. For example, to add the training and FA2 dependencies, start with the following check.
+
+```bash
+python -m pip install --dry-run ".[train,fa2]"
+```
+
+Review proposed changes to GLiNER2, PyTorch and Transformers. If the resolver would replace a version you need, try a separate environment. Remove `--dry-run` only once you are happy with the proposed changes.
+
+**New environment.** Create and activate a virtual environment from the source directory.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+Install the [PyTorch build for your device](https://pytorch.org/get-started/locally/) in this environment **before** installing FlashGLiNER. Record training requires `torch.nonzero_static`. Check the operation in the [environment check](#verify-the-environment) below.
+
+## From the source directory
+
+Choose one command for your workload. For optional attention backends, use the corresponding command in the next section.
+
+```bash
+# Inference
+python -m pip install . "gliner2==2.2.2"
+
+# Inference and the upstream Trainer
+python -m pip install ".[train]" "gliner2==2.2.2"
+```
+
+## Optional attention backends
+
+Quote the brackets in shells such as zsh. These examples use GLiNER2 2.2.2, the version we tested on an A100.
+
+| Goal | Command | Runtime requirement |
+| --- | --- | --- |
+| ModernBERT with FlashAttention 2 | `python -m pip install ".[fa2]" "gliner2==2.2.2"` | A compatible GPU and a matching precompiled Hub kernel |
+| ModernBERT training with FlashAttention 2 | `python -m pip install ".[train,fa2]" "gliner2==2.2.2"` | Same as above, plus your training setup |
+| DeBERTa with FlashDeBERTa | `python -m pip install ".[flashdeberta]" "gliner2==2.2.2"` | Linux with compatible CUDA and Triton |
+| DeBERTa with DisentangledFlash | `python -m pip install ".[disentangled-flash]" "gliner2==2.2.2"` | PyTorch on CPU or a compatible GPU for Triton |
+
+You can combine `train` with any of these extras. Each extra installs dependencies. [Select the attention implementation when loading the model](guides/compatibility.md). All three supported GLiNER2 versions accept the DeBERTa `attention_backend` option. We verified the optional DeBERTa kernels on GLiNER2 2.2.2.
+
+On macOS, start with the base package or `.[train]`. The `flashdeberta` extra depends on Triton, which has no macOS wheel in the tested versions. Avoid `--all-extras` there. Installing `fa2` on CPU does not enable CUDA.
+
+The `fa2` extra requests `transformers[kernels]` and Hugging Face `kernels`. It does not build or install `flash-attn`. The first use can download executable code from the Hub. For offline runs, [test the cached kernel in a separate process](guides/compatibility.md#check-offline-execution). We observed an eager fallback on one of the two tested stacks. Some Transformers versions already depend on `kernels`, so its presence alone does not tell you which backend ran.
+
+## Verify the environment
+
+Run `python -m pip check` after installation. Run this example from outside the source directory to check the installed copy. Importing FlashGLiNER alone does not check the GLiNER2 version.
+
+```python
+from importlib.metadata import version
+
+import flashgliner
+import gliner2
+import torch
+
+print(flashgliner.__file__, version("flashgliner"))
+print(gliner2.__version__, torch.__version__)
+if gliner2.__version__ not in ("2.1.0", "2.2.0", "2.2.2"):
+    raise RuntimeError(f"Unsupported GLiNER2 version {gliner2.__version__}")
+print("Record training operation available", hasattr(torch, "nonzero_static"))
+```
+
+GLiNER2 2.2.1 contains unverified training changes. Check your model's own version requirements before choosing a release. The [CPU verification matrix](reference/verification.md) uses PyTorch 2.14.1 and Transformers 5.20.2.
+
+If the last line reports `False`, `fast_records.apply()` will refuse installation. Inference can still run. If PyTorch exposes the operation but the device lacks an implementation, the patch can fall back to `torch.nonzero` and lose that speed benefit.
+
+## Switching from a notebook copy
+
+If a previous cell imported a standalone `fast_records.py`, restart the Python runtime before switching to this package. Remove the old import and installation cell. A previous version may still own the same GLiNER2 functions in memory.
+
+Check [model and backend compatibility](guides/compatibility.md) before choosing a checkpoint. Choose [inference](guides/inference.md) or [training](guides/training.md) next.

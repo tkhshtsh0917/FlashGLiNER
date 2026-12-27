@@ -1,0 +1,38 @@
+:root {
+  --md-primary-fg-color: #102a3c;
+  --md-primary-fg-color--dark: #0b2233;
+  --md-primary-fg-color--light: #285367;
+}
+[data-md-color-scheme="default"] {
+  --md-typeset-a-color: #006b63;
+  --md-accent-fg-color: #08705c;
+}
+[data-md-color-scheme="slate"] {
+  --md-typeset-a-color: #64eed3;
+  --md-accent-fg-color: #83f2de;
+}
+.md-typeset .intro {
+  background: linear-gradient(112deg, #102a3c, #10464d);
+  padding: clamp(1.15rem, 4vw, 2rem);
+  border-radius: .5rem;
+  color: #edf9fa;
+  margin-bottom: 1.6rem;
+}
+.md-typeset .intro h1 {
+  color: white;
+  font-weight: 700;
+  letter-spacing: -.04em;
+  margin: 0 0 .5rem;
+}
+.md-typeset .intro p { max-width: 38em; margin: .5rem 0; }
+.md-typeset .intro .md-button {
+  color: #102a3c;
+  background: #64eed3;
+  border-color: #64eed3;
+  padding: .42em 1em;
+  margin-top: .5em;
+}
+.md-typeset .intro .md-button:hover,
+.md-typeset .intro .md-button:focus { background: white; border-color: white; }
+.md-typeset h2 { font-weight: 580; letter-spacing: -.02em; }
+.md-typeset code { font-variant-ligatures: none; }

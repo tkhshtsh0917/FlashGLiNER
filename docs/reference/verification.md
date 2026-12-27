@@ -1,0 +1,122 @@
+# Verification
+
+The CPU suite uses synthetic inputs, small Record heads and the upstream boundary extractor's methods. It runs offline without downloading a model.
+
+## Run the checks
+
+Use Python 3.12 and a separate environment for each GLiNER2 version. From the project root, choose one of `2.1.0`, `2.2.0` or `2.2.2`.
+
+```bash
+version=2.2.2
+python -m pip install "gliner2[local,train]==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
+python -m pytest -q tests
+```
+
+The checks cover the following cases.
+
+| Area | Compared with upstream |
+| --- | --- |
+| Training | Natural, latent and anchorless groups, candidate order, losses, input and parameter gradients, missing gradients, list targets on supported 2.2 releases. |
+| Relations | Ordered metadata, proposal tensors and gradients over randomized masks, spans and ties. |
+| Records | Ordered decoded fields, probabilities, repeated spans, nearby thresholds, exclusive fields, empty inputs and per-sample cache lifetime. |
+| DeBERTa | A two-layer DeBERTa-v2 with random weights and a local tokenizer. Check both candidate pools, inference output, adapter coverage, restoration, loss and gradient bytes, and rejection of Span models. |
+| Installation | All switch combinations with and without the patch, exception cleanup, duplicate owners and common overrides. |
+
+## Checks with Fastino checkpoints
+
+For the six [pinned checkpoints](../guides/compatibility.md), we built the GLiNER2 2.2.2 models on the PyTorch meta device with their saved configurations and tokenizers. All 1,954 state-dict names and shapes matched the safetensors headers. All four shared-pool models enabled only the relation adapter. Both Span models raised the expected error. This check reads no tensor values.
+
+We also ran actual **base-v1** weights on CPU in FP32 with PyTorch 2.14.1, Transformers 5.20.2 and GLiNER2 2.2.2. We tested the standard encoder and DisentangledFlash 1.1.2 using its PyTorch backend. Two synthetic English requests produced one and 64 relation candidates. For each backend separately, candidate data and the full ordered JSON matched GLiNER2 with the default context, with group decoding requested and after removal. Both Record switches kept upstream decoding.
+
+Switching the encoder backend changed 100 of 163 confidence values by at most `7.16e-7` on these inputs. The extracted text, spans and order stayed the same. The largest difference depends on the inputs and environment. Check the same backend before and after installing the harness. These CPU checks establish no CUDA performance result.
+
+## GPU checks for the extras
+
+We installed the v0.1.0 wheel with `uv pip install` in ten separate Python 3.12 environments on one A100 SXM4 80 GB. We tested five configurations on each of two stacks, with GLiNER2 2.2.2 and huggingface-hub 2.8.0. The Japanese checkpoints also used SudachiPy and the core dictionary. No environment contained native `flash-attn`.
+
+| PyTorch | CUDA | Transformers | kernels for FA2 | Triton | Online | Offline FA2 replay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2.14.1 | 13.0 | 5.22.1 | 0.17.3 | 3.8.0 | 5/5 | 130M fell back to eager. 310M untested. |
+| 2.16.0 | 13.2 | 5.27.1 | 0.19.3 | 3.9.0 | 5/5 | Both models matched their online outputs. |
+
+The first stack pinned PyTorch and Transformers. The second let the resolver choose them. Each environment passed dependency checks. The profiler recorded these CUDA launches per input or update on both stacks.
+
+| Wheel extras | Model and operation | CUDA evidence |
+| --- | --- | --- |
+| None | Fastino base-v1 inference | Neither optional DeBERTa kernel ran |
+| `fa2` | Japanese 130M and 310M inference | 19 and 25 FA2 forward launches |
+| `train,fa2` | Japanese 130M and 310M, one update each | 19 and 25 forward launches and as many main backward launches |
+| `flashdeberta` | Fastino base-v1 inference | 12 FlashDeBERTa launches |
+| `disentangled-flash` | Fastino base-v1 inference | 12 DisentangledFlash launches |
+
+With each stack and attention backend held fixed, we reproduced the upstream inference output during and after the harness. On a synthetic four-row training batch, candidates, losses, gradients, updated weights, optimizer and random states matched across the original run, repeat, patched run and restoration. These checks measure activation and correctness. They do not measure speed.
+
+Changing the dependency stack can change predictions. On the eight-sentence request below, FlashDeBERTa returned 43 relations on the first stack and 45 on the second. DisentangledFlash returned 45 and 43 respectively. Pin the environment when reproducing results. For offline use, [check the cache in a new process](../guides/compatibility.md#check-offline-execution).
+
+## A100 inference checks
+
+We tested the six [pinned checkpoints](../guides/compatibility.md) on an A100 SXM4 80 GB with GLiNER2 2.2.2, PyTorch 2.14.1+cu130, Transformers 5.22.1 and BF16. We loaded each Boundary checkpoint three times, once per attention backend. We compared each with the same model and backend inside FlashGLiNER, then checked again after removal. We used the original pool and a threshold of 0.5.
+
+**Within each backend**, all 12 comparisons preserved the relation candidates and ordered JSON, including spans and confidence scores, on both a one-sentence and an eight-sentence request. The shared pool kept Record decoding upstream. The two Span checkpoints ran classification directly in GLiNER2 and the harness rejected both as expected.
+
+**Between backends**, even the number of predicted relations changed. On the eight-sentence input, base-v1 returned 44 with standard attention, 43 with FlashDeBERTa and 45 with DisentangledFlash. This happened in GLiNER2 before applying the harness. The same 64 span pairs reached the relation scorer. With FlashDeBERTa one score fell from 0.5 to 0.498046875. With DisentangledFlash another rose from 0.4921875 to 0.50390625. On multi-v1 the ordered Records differed even after removing confidence scores. Treat a change of attention backend as a separate accuracy decision.
+
+### Eight-sentence request
+
+**Only the relation adapter was active in both timing tables.** The checkpoints use `candidate_pool="shared"`, so `session.enabled` was `("relations",)`. The timings include GLiNER2's own Record decoding. They give no estimate of Record inference or training speedups.
+
+Each cell shows the median time per request in milliseconds, **GLiNER2 → GLiNER2 with FlashGLiNER**. The percentage measures the time saved within the same backend. Compare each cell horizontally across the arrow. We did not alternate different attention backends against one another.
+
+| Model | Standard | FlashDeBERTa 0.0.9 | DisentangledFlash 1.1.2 |
+| --- | ---: | ---: | ---: |
+| small-v1 | 57.63 → 48.09 (16.5%) | 49.39 → 39.89 (19.2%) | 44.74 → 35.55 (20.5%) |
+| base-v1 | 59.26 → 49.85 (15.9%) | 54.25 → 44.38 (18.2%) | 50.08 → 40.10 (19.9%) |
+| multi-v1 | 57.64 → 48.24 (16.3%) | 51.10 → 41.42 (18.9%) | 45.67 → 36.04 (21.1%) |
+
+We used one synthetic English document about eight people and their employers. Each model in the table evaluated 64 relation candidates and returned eight Records. Both small-v1 and multi-v1 returned **zero final relations** on this document. The measured savings come from processing candidates and do not measure extraction accuracy. We excluded multi-Decide because the short input generated no relation candidates. Both requests returned no relations with that checkpoint.
+
+### One-sentence request
+
+We timed the shorter input separately on the two optional backends. All six cases produced one relation candidate, one final relation and one Record. The median savings ranged from 0.17% to 0.87%. **None met the 5% speed criterion.** For small-v1 with DisentangledFlash, p95 latency increased by 11.34% in one order.
+
+| Model | FlashDeBERTa, ms | DisentangledFlash, ms |
+| --- | ---: | ---: |
+| small-v1 | 35.87 → 35.81 | 30.97 → 30.89 |
+| base-v1 | 35.51 → 35.35 | 30.55 → 30.43 |
+| multi-v1 | 35.20 → 34.90 | 30.96 → 30.87 |
+
+When deciding whether to enable the relation adapter, test requests with a representative number of candidate pairs. Counting just the relations in the final output can hide the work of processing rejected candidates.
+
+### Measurement details
+
+- The schema requested a natural Record named `employment` with a `person` anchor and string fields for person, company and city, plus the `works_for` relation. With the default settings, only relation processing changed on these shared-pool checkpoints.
+- Each timed request included preprocessing, inference, decoding and CUDA synchronization. We excluded model loading, context setup, compilation and profiling. A separate profiler run recorded a FlashDeBERTa or DisentangledFlash kernel for each of the 12 layers where requested. DisentangledFlash used the padded path.
+- We ran four pairs of blocks in both orders, with upstream controls before and after. Each block included three warm-ups and 16 measured calls. If control drift exceeded 3%, we repeated once with 32. A speed claim required control drift at most 3%, three wins or more, at least 5% lower median and total time, at most 3% higher p95 in either order and at most 5% more peak allocated memory.
+
+## Test a wheel
+
+With uv available, run the following in a checkout. The build script stages an explicit file list, builds a source archive and derives the wheel from that archive. It verifies both archives before writing them to `dist/`.
+
+```bash
+python scripts/build_dist.py
+python -m pip install --force-reinstall --no-deps dist/*.whl
+python scripts/test_wheel.py "$version"
+```
+
+Use this sequence in the test environment above. The wheel check runs from a temporary directory, checks the module's install path and runs the tests shipped in the source archive. Any skip fails this check.
+
+## Check optional dependencies
+
+After building the wheel, run the Linux resolver check with uv installed. It reads the wheel metadata, checks all 16 subsets of the four extras, and repeats the check for two PyTorch and Transformers version pairs. The first pair matches the A100 checks. The second comes from `uv.lock`.
+
+```bash
+python scripts/check_extras.py 2.2.2
+```
+
+CI runs the same check for each supported GLiNER2 version. It targets Python 3.12 on Linux x86-64 and requires binary distributions. Resolution verifies the dependency graph. Run the [backend checks](../guides/compatibility.md) on your target GPU to verify kernel selection and numerical behavior.
+
+## Measure your workload
+
+Use comparable requests or training batches, warm up first and repeat the original run to assess drift. Keep the same attention backend and precision. Include outstanding device work at the end of the timing interval. Record the active switches, prediction density, median and tail latency, throughput and peak memory.
+
+The CPU comparisons establish behavior on the tested fixtures. They do not establish GPU speedups or reproducibility across different machines.
