@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+.DS_Store
+.env
+.env.*
+/knowledge/
+/runs/
+*.safetensors
+*.pt
+*.bin
+
+# Local documentation output
+/site/
+/.cache/
