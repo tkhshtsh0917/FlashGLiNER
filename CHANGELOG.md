@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 (2026-12-27)
 
 - Added a process-wide Record training patch with explicit installation and removal.
 - Added a model-scoped inference context for bulk relation metadata transfer

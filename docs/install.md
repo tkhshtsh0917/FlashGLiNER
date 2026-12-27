@@ -1,18 +1,18 @@
 # Install
 
-FlashGLiNER requires Python 3.11 or newer. The examples use Python 3.12 and a source checkout. The base package requests `gliner2[local]` and works without extra CUDA extensions.
+FlashGLiNER requires Python 3.11 or newer. The examples use Python 3.12. The base package requests `gliner2[local]` and works without extra CUDA extensions.
 
 ## Choose your environment
 
-**Existing environment or Colab.** If GLiNER2 **2.1.0, 2.2.0 or 2.2.2** is already installed, you can omit the example pin `"gliner2==2.2.2"`. From the source directory, preview your chosen install command with `--dry-run`. For example, to add the training and FA2 dependencies, start with the following check.
+**Existing environment or Colab.** If GLiNER2 **2.1.0, 2.2.0 or 2.2.2** is already installed, you can omit the example pin `"gliner2==2.2.2"`. Preview your chosen install command with `--dry-run`. For example, to add the training and FA2 dependencies, start with the following check.
 
 ```bash
-python -m pip install --dry-run ".[train,fa2]"
+python -m pip install --dry-run "flashgliner[train,fa2] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl"
 ```
 
 Review proposed changes to GLiNER2, PyTorch and Transformers. If the resolver would replace a version you need, try a separate environment. Remove `--dry-run` only once you are happy with the proposed changes.
 
-**New environment.** Create and activate a virtual environment from the source directory.
+**New environment.** Create and activate a virtual environment.
 
 ```bash
 python3.12 -m venv .venv
@@ -21,9 +21,24 @@ source .venv/bin/activate
 
 Install the [PyTorch build for your device](https://pytorch.org/get-started/locally/) in this environment **before** installing FlashGLiNER. Record training requires `torch.nonzero_static`. Check the operation in the [environment check](#verify-the-environment) below.
 
+## From GitHub Releases
+
+Install the [v0.1.0 release](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0) wheel directly. Choose one command.
+
+```bash
+# Inference
+python -m pip install "https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+
+# Inference and training
+python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+```
+
+For an [optional attention backend](#optional-attention-backends), replace `train` inside the brackets with an extra name or a combination such as `train,fa2`.
+To verify downloads manually, save the wheel and `SHA256SUMS` from the same release. Compare the output of `shasum -a 256 flashgliner-0.1.0-py3-none-any.whl` with the wheel entry in that file.
+
 ## From the source directory
 
-Choose one command for your workload. For optional attention backends, use the corresponding command in the next section.
+Unpack the [v0.1.0 source archive](https://github.com/tkhshtsh0917/FlashGLiNER/archive/refs/tags/v0.1.0.zip) and open the directory containing `pyproject.toml`. Choose one command for your workload. For optional attention backends, use the corresponding command in the next section.
 
 ```bash
 # Inference
@@ -35,7 +50,7 @@ python -m pip install ".[train]" "gliner2==2.2.2"
 
 ## Optional attention backends
 
-Quote the brackets in shells such as zsh. These examples use GLiNER2 2.2.2, the version we tested on an A100.
+Run these commands from the source directory. Quote the brackets in shells such as zsh. These examples use GLiNER2 2.2.2, the version we tested on an A100.
 
 | Goal | Command | Runtime requirement |
 | --- | --- | --- |

@@ -5,6 +5,10 @@ FlashGLiNER reduces repeated GPU-to-host reads in
 relation extraction, Record extraction and Record training. Keep your
 checkpoint, tokenizer, schema and attention backend.
 
+[Documentation](https://tkhshtsh0917.github.io/FlashGLiNER/) ·
+[Installation](https://tkhshtsh0917.github.io/FlashGLiNER/install.html) ·
+[Release notes](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0)
+
 | Checkpoint | What FlashGLiNER can accelerate |
 | --- | --- |
 | Boundary with `per_query`, including the Japanese ModernBERT models | Relations, Record extraction and Record training when the corresponding heads are enabled |
@@ -14,7 +18,7 @@ checkpoint, tokenizer, schema and attention backend.
 Entity-only requests do not use these optimizations. Keep the checkpoint's
 candidate pool. Changing it can change predictions.
 
-## Install from source
+## Install v0.1.0
 
 Use Python 3.11 or later and GLiNER2 **2.1.0, 2.2.0 or 2.2.2**. The examples
 use Python 3.12. In a fresh environment, install [PyTorch for your device](https://pytorch.org/get-started/locally/)
@@ -25,24 +29,26 @@ first. FlashGLiNER already requests `gliner2[local]`.
 command with `--dry-run` and check for changes to GLiNER2, PyTorch and
 Transformers before installing.
 
-From the source directory, choose one command.
+Choose one command to install the wheel from
+[GitHub Releases](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0).
 
 ```bash
 # Inference
-python -m pip install . "gliner2==2.2.2"
+python -m pip install "https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
 
 # Inference and training
-python -m pip install ".[train]" "gliner2==2.2.2"
+python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
 
 # ModernBERT training with FlashAttention 2 via Hugging Face Kernels
-python -m pip install ".[train,fa2]" "gliner2==2.2.2"
+python -m pip install "flashgliner[train,fa2] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
 ```
 
-For DeBERTa, use `".[flashdeberta]"` on Linux with CUDA and Triton
-(unavailable on macOS), or `".[disentangled-flash]"`. Extras install
-dependencies. [Select the backend](docs/guides/compatibility.md) when
-loading the model. Different backends or dependency versions can change
-predictions.
+For DeBERTa inference, replace `train,fa2` in the last command with
+`flashdeberta` (Linux with CUDA and Triton, unavailable on macOS) or
+`disentangled-flash`. For training, keep `train` and replace only `fa2`.
+Extras install dependencies. [Select the backend](docs/guides/compatibility.md)
+when loading the model. Different backends or dependency versions can
+change predictions. You can also [install from source](docs/install.md#from-the-source-directory).
 
 The `fa2` extra supports precompiled Hub kernels. Before relying on cached
 kernels offline, repeat a request in a fresh process with `HF_HUB_OFFLINE=1`

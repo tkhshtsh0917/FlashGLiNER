@@ -9,7 +9,9 @@ hide:
 
 Reduce repeated reads from the GPU when training with Records or extracting relations and structured fields with GLiNER2. Keep your existing model, schema and attention backend.
 
-[Install from source](install.md){ .md-button }
+[Install FlashGLiNER](install.md){ .md-button }
+
+[Release notes and downloads](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0)
 
 </div>
 

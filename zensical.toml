@@ -1,5 +1,7 @@
 [project]
 site_name = "FlashGLiNER"
+site_url = "https://tkhshtsh0917.github.io/FlashGLiNER/"
+repo_url = "https://github.com/tkhshtsh0917/FlashGLiNER"
 site_description = "Reduce host reads during GLiNER2 training and extraction."
 use_directory_urls = false
 copyright = "Apache License 2.0"
