@@ -1,0 +1,54 @@
+name: checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5
+        with:
+          version: "2026.11.8"
+      - run: mise run lint
+      - run: mise run docs
+
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        gliner2: ["2.1.0", "2.2.0", "2.2.2"]
+    env:
+      HF_HUB_OFFLINE: "1"
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5
+        with:
+          version: "2026.11.8"
+      - name: Build and verify both archives
+        run: mise run build
+      - name: Resolve all wheel extras for Linux
+        run: uv run --no-project --python 3.12 python scripts/check_extras.py "${{ matrix.gliner2 }}"
+      - name: Install the wheel and test outside the checkout
+        env:
+          VERSION: ${{ matrix.gliner2 }}
+        run: |
+          py="$RUNNER_TEMP/flashgliner/bin/python"
+          uv venv --python 3.12 "$RUNNER_TEMP/flashgliner"
+          uv pip install --python "$py" --torch-backend=cpu \
+            dist/*.whl "gliner2[local,train]==$VERSION" \
+            torch==2.14.1 transformers==5.20.2 pytest==9.2.0
+          uv pip check --python "$py"
+          "$py" scripts/test_wheel.py "$VERSION"
