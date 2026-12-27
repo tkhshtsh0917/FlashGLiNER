@@ -1,0 +1,201 @@
+"""Offline CPU integration tests with a randomly initialized DeBERTa-v2."""
+
+import json
+import random
+import warnings
+from unittest.mock import patch
+
+import pytest
+import torch
+from gliner2 import AutoExtractor, ExtractorConfig
+from gliner2.processor import SchemaTransformer
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import DebertaV2Config, PreTrainedTokenizerFast
+
+from flashgliner import fast_decode, fast_records, inference_harness
+
+TEXT = "North sells tea."
+
+
+@pytest.fixture(autouse=True)
+def isolate_random_state():
+    state = random.getstate()
+    try:
+        random.seed(42)
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(42)
+            yield
+    finally:
+        random.setstate(state)
+
+
+def make_model(pool="per_query", *, architecture="boundary"):
+    words = (
+        "[PAD] [UNK] [CLS] [SEP] ( ) , | . north sells tea shop name products".split()
+    )
+    vocab = {word: i for i, word in enumerate(words + SchemaTransformer.SPECIAL_TOKENS)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="[UNK]")),
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        cls_token="[CLS]",
+        sep_token="[SEP]",
+    )
+    encoder = DebertaV2Config(
+        vocab_size=len(tokenizer),
+        hidden_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        intermediate_size=64,
+        relative_attention=True,
+        position_buckets=16,
+        max_relative_positions=128,
+        pos_att_type=["p2c", "c2p"],
+        position_biased_input=False,
+    )
+    config = ExtractorConfig(
+        architecture=architecture,
+        attn_implementation="eager",
+        boundary_head={"candidate_pool": pool, "pool_size": 64},
+    )
+    # Transformers 5.20 decorates DeBERTa helpers at import time.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"`torch\.jit\.script` is deprecated\.",
+            category=FutureWarning,
+            module=r"torch\.jit\._script$",
+        )
+        return AutoExtractor.from_config(
+            config, tokenizer=tokenizer, encoder_config=encoder, use_flashdeberta=False
+        ).eval()
+
+
+@pytest.mark.parametrize("pool", ["shared", "per_query"])
+@torch.no_grad()
+def test_boundary_inference(pool):
+    model = make_model(pool)
+    encoder = model.encoder
+    generator = model.relation_pair_generator
+    decode = model._decode_records
+    score = model._candidate_span_probability
+    schema = model.create_schema()
+    shop = schema.structure("shop", mode="natural", anchor="name")
+    shop.field("name", dtype="str")
+    shop.field("products", dtype="list", cardinality="zero_or_more")
+    schema.relations(["sells"])
+
+    def extract():
+        # Exercise both decoders even with untrained weights.
+        result = model.extract(
+            TEXT, schema, threshold=0.0, include_confidence=True, include_spans=True
+        )
+        assert result["shop"] and result["relation_extraction"]["sells"]
+        return json.dumps(result, allow_nan=False).encode()
+
+    expected = extract()
+    assert extract() == expected
+    with inference_harness(model, group_decode=True) as session:
+        assert model.encoder is encoder
+        assert session.backend == "eager"
+        pairs = model.relation_pair_generator
+        with (
+            patch.object(pairs, "_compact", wraps=pairs._compact) as compact,
+            patch.object(
+                model,
+                "_candidate_span_probability",
+                wraps=model._candidate_span_probability,
+            ) as lookup,
+            patch.object(
+                fast_decode, "decode_group", wraps=fast_decode.decode_group
+            ) as bulk,
+        ):
+            assert extract() == expected
+            assert compact.called
+            assert lookup.called
+            assert bulk.called == (pool == "per_query")
+        if pool == "shared":
+            assert session.enabled == ("relations",)
+            assert session.fallbacks == {"records.pool": 1, "group_decode.pool": 1}
+            assert model._candidate_span_probability == score
+        else:
+            assert session.enabled == ("relations", "records", "group_decode")
+            assert not session.fallbacks
+            assert model._candidate_span_probability != score
+
+    assert model.encoder is encoder
+    assert model.relation_pair_generator is generator
+    assert model._decode_records == decode
+    assert model._candidate_span_probability == score
+    assert extract() == expected
+
+
+@pytest.mark.parametrize("pool", ["shared", "per_query"])
+def test_record_gradients(pool):
+    model = make_model(pool).train()
+    targets = {
+        "json_structures": [{"shop": {"name": "North", "products": ["tea"]}}],
+        "record_metadata": {
+            "shop": {
+                "mode": "natural",
+                "anchor": "name",
+                "fields": {"products": {"cardinality": "zero_or_more"}},
+            }
+        },
+    }
+    model.processor.sampling_config.remove_json_field_prob = 0.0
+    model.processor.sampling_config.remove_json_structure_prob = 0.0
+    batch = model.processor.collate_fn_train([(TEXT, targets)], architecture="boundary")
+    state = torch.get_rng_state()
+
+    def backward():
+        torch.set_rng_state(state)
+        model.zero_grad(set_to_none=True)
+        output = model(batch)
+        output.total_loss.backward()
+        assert model.record_decoder.cand_proj.weight.grad.abs().max() > 0
+        assert model.encoder.get_input_embeddings().weight.grad.abs().max() > 0
+        values = {"combined": output.total_loss, **output.losses}
+        values.update(
+            (k, p.grad) for k, p in model.named_parameters() if p.grad is not None
+        )
+        assert all(torch.isfinite(t).all() for t in values.values())
+        return {k: t.detach().clone() for k, t in values.items()}
+
+    expected = backward()
+
+    def compare():
+        result = backward()
+        assert expected.keys() == result.keys()
+        for key, value in expected.items():
+            actual = result[key]
+            assert actual.shape == value.shape and actual.dtype == value.dtype, key
+            assert torch.equal(
+                actual.reshape(-1).view(torch.uint8),
+                value.reshape(-1).view(torch.uint8),
+            ), key
+
+    compare()
+    head = model.record_decoder
+    original = head.forward_group
+    fast_records.apply()
+    try:
+        assert head.forward_group.__func__ is fast_records._forward_group
+        with patch.object(head, "forward_group", wraps=head.forward_group) as group:
+            compare()
+            assert group.called == (pool == "per_query")
+    finally:
+        fast_records.revert()
+    assert head.forward_group == original
+    compare()
+
+
+def test_span_extractor_rejected():
+    model = make_model(architecture="span")
+    with (
+        pytest.raises(TypeError, match="boundary extractor") as error,
+        inference_harness(model),
+    ):
+        pytest.fail("Accepted a span extractor")
+    assert "SpanExtractor" in str(error.value)
