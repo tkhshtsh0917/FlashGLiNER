@@ -1,0 +1,25 @@
+[tools]
+uv = "0.13.13"
+
+[tasks.docs]
+description = "Check links and build the Zensical site"
+run = "uv run --locked --only-group docs zensical build --clean --strict"
+
+[tasks.docs-serve]
+description = "Preview the documentation with live reload"
+run = "uv run --locked --only-group docs zensical serve"
+
+[tasks.lint]
+description = "Check formatting and lint the project"
+run = [
+  "uv run --locked --only-group dev ruff format --check .",
+  "uv run --locked --only-group dev ruff check .",
+]
+
+[tasks.build]
+description = "Build and audit the sdist and derived wheel"
+run = "uv run --no-project --python 3.12 python scripts/build_dist.py"
+
+[tasks.test]
+description = "Test the source in the active Python environment"
+run = "python -m pytest -q tests"

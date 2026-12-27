@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flashgliner"
+version = "0.1.0"
+description = "Opt-in Record training and extraction accelerators for GLiNER2 boundary models"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "LICENSE-gliner2"]
+dependencies = [
+    "gliner2[local]>=2.1.0,!=2.2.1,<=2.2.2",
+    "torch>=2.1,<3",
+]
+
+[project.optional-dependencies]
+train = ["gliner2[train]>=2.1.0,!=2.2.1,<=2.2.2"]
+fa2 = ["transformers[kernels]>=5.20.2,<6", "kernels>=0.17.3"]
+flashdeberta = ["flashdeberta==0.0.9"]
+disentangled-flash = [
+    "gliner2[disentangled-flash]>=2.1.0,!=2.2.1,<=2.2.2",
+    "disentangled-flash>=1.1.2,<2",
+]
+
+[dependency-groups]
+docs = ["zensical==0.1.7"]
+dev = ["pytest==9.2.0", "ruff==0.17.3"]
+
+[tool.setuptools]
+packages = ["flashgliner"]
+include-package-data = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Keep the paired iteration in sync with the upstream Record head.
+"flashgliner/fast_records.py" = ["B905"]
