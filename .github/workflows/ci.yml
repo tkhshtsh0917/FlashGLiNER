@@ -26,7 +26,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        python: ["3.12"]
         gliner2: ["2.1.0", "2.2.0", "2.2.2"]
+        include:
+          - python: "3.11"
+            gliner2: "2.2.2"
     env:
       HF_HUB_OFFLINE: "1"
       CUDA_VISIBLE_DEVICES: ""
@@ -40,13 +44,14 @@ jobs:
       - name: Build and verify both archives
         run: mise run build
       - name: Resolve all wheel extras for Linux
+        if: matrix.python == '3.12'
         run: uv run --no-project --python 3.12 python scripts/check_extras.py "${{ matrix.gliner2 }}"
       - name: Install the wheel and test outside the checkout
         env:
           VERSION: ${{ matrix.gliner2 }}
         run: |
           py="$RUNNER_TEMP/flashgliner/bin/python"
-          uv venv --python 3.12 "$RUNNER_TEMP/flashgliner"
+          uv venv --python "${{ matrix.python }}" "$RUNNER_TEMP/flashgliner"
           uv pip install --python "$py" --torch-backend=cpu \
             dist/*.whl "gliner2[local,train]==$VERSION" \
             torch==2.14.1 transformers==5.20.2 pytest==9.2.0

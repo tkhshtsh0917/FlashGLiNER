@@ -2,10 +2,14 @@
 
 from types import SimpleNamespace
 
+import gliner2
 import pytest
 import torch
 from gliner2.models.boundary.engine import BoundaryExtractor
 from gliner2.models.boundary.relations import TypedRelationPairGenerator
+
+# Only the pinned 2.2.2 trainer implements the checkpointing trial contract.
+collect_ignore = [] if gliner2.__version__ == "2.2.2" else ["checkpointing"]
 
 
 @pytest.fixture

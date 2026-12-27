@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added opt-in CPU verification and a separate CUDA trial for per-batch activation checkpointing in GLiNER2 2.2.2.
+  The existing training and inference defaults are unchanged.
+- Compare continuous and resumed updates on a small ModernBERT model.
+- Test the installed wheel on Python 3.11 with GLiNER2 2.2.2 as well as Python 3.12.
+
 ## 0.1.0 (2026-12-27)
 
 - Added a process-wide Record training patch with explicit installation and removal.

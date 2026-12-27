@@ -36,3 +36,7 @@ If you cannot install the package, copy `flashgliner/fast_records.py` from the s
 - If another library changes a patched function during training, removal preserves that change and reports the conflict. Restart with one owner before resuming.
 
 See [verification](../reference/verification.md) for the coverage of the CPU suite.
+
+## Development checks
+
+The [checkpointing trial](checkpointing.md) is a separate experiment. Applying the Record patch alone leaves the encoder checkpoint settings unchanged.

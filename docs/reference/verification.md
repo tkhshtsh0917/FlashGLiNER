@@ -4,7 +4,7 @@ The CPU suite uses synthetic inputs, small Record heads and the upstream boundar
 
 ## Run the checks
 
-Use Python 3.12 and a separate environment for each GLiNER2 version. From the project root, choose one of `2.1.0`, `2.2.0` or `2.2.2`.
+Use Python 3.12 and a separate environment for each GLiNER2 version. The wheel matrix also includes Python 3.11 with GLiNER2 2.2.2. From the project root, choose one of `2.1.0`, `2.2.0` or `2.2.2`.
 
 ```bash
 version=2.2.2
@@ -21,6 +21,55 @@ The checks cover the following cases.
 | Records | Ordered decoded fields, probabilities, repeated spans, nearby thresholds, exclusive fields, empty inputs and per-sample cache lifetime. |
 | DeBERTa | A two-layer DeBERTa-v2 with random weights and a local tokenizer. Check both candidate pools, inference output, adapter coverage, restoration, loss and gradient bytes, and rejection of Span models. |
 | Installation | All switch combinations with and without the patch, exception cleanup, duplicate owners and common overrides. |
+
+The [checkpointing trial](../guides/checkpointing.md) runs only in the
+pinned 2.2.2 test environment. Both Python versions exercise continuous
+updates, restarts at two mode boundaries, weight reload, interruption and
+restoration. These CPU checks establish no GPU performance result.
+
+## Japanese ModernBERT reference measurements
+
+These are earlier **A100 SXM4 80 GB** measurements with Japanese
+[130M](https://huggingface.co/tkhshtsh0917/gliner2.5-ja-modernbert-130m)
+and [310M](https://huggingface.co/tkhshtsh0917/gliner2.5-ja-modernbert-310m)
+checkpoints using `per_query`, BF16 and FA2. All inputs were synthetic.
+Neither experiment enabled adaptive checkpointing.
+
+### Record training and dense extraction
+
+We measured the v0.1.0 release candidate against unmodified GLiNER2 2.2.2
+with PyTorch 2.14.1 and Transformers 5.22.1. The training batch contained
+four Record examples and 28 entity examples. Times cover one update without
+activation checkpointing, evaluation or saving. Inference used one document
+with 16 job postings. Each configuration had its own upstream control.
+
+| Operation | 130M median ms | 310M median ms |
+| --- | --- | --- |
+| Update with the Record patch | 207.66 → 136.59 | 231.93 → 162.13 |
+| Default inference | 256.37 → 173.38 | 241.88 → 183.89 (inconclusive) |
+| Inference with group decoding | 254.23 → 58.31 | 230.90 → 59.91 |
+
+The default 310M inference control varied by 4.45% initially and 3.18%
+on retry, both over the 3% limit. The table shows the retry for context.
+The 130M group decoding control was also close to that limit at 2.98%.
+
+### How prediction density changes the picture
+
+This separate pre-release study used GLiNER2 2.1.0. Both arms used the
+Record patch, relation adapter and Record score cache. Only the second
+enabled group decoding. Values are median end-to-end request times in the
+reverse-order run, including tokenization and JSON output.
+
+| Japanese document | Returned Records | 130M ms | 310M ms |
+| --- | --- | --- | --- |
+| Notice, 1,494 characters | 0 | 36.64 → 33.38 | 41.56 → 38.43 |
+| One final posting, 1,502 characters | 1 | 44.50 → 35.08 | 49.43 → 40.16 |
+| 16 postings, 1,641 characters | 16 | 179.97 → 61.03 | 177.99 → 62.83 |
+| Late posting, 10,538 characters | 0 for 130M, 1 for 310M | 61.35 → 58.37 | 98.33 → 88.88 |
+
+For the long sparse request, the 130M saving of 4.86% missed the 5% target.
+Text and relation counts varied too. Check your own request mix before
+enabling group decoding.
 
 ## Checks with Fastino checkpoints
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flashgliner"
-version = "0.1.0"
+version = "0.2.0.dev1"
 description = "Opt-in Record training and extraction accelerators for GLiNER2 boundary models"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,7 +29,7 @@ docs = ["zensical==0.1.7"]
 dev = ["pytest==9.2.0", "ruff==0.17.3"]
 
 [tool.setuptools]
-packages = ["flashgliner"]
+packages = ["flashgliner", "flashgliner.checkpointing"]
 include-package-data = false
 
 [tool.pytest.ini_options]

@@ -44,6 +44,34 @@ This compares the ordered output twice before acceleration, inside the context a
 !!! note "Check offsets against the original text"
     GLiNER2 2.1.0 may append a period during preprocessing, including after a Japanese full stop (`。`). A prediction that reaches this extra character can end one position past the original text. FlashGLiNER preserves upstream offsets. If your application slices the input, verify that each reported span is in bounds and that the slice matches the returned text.
 
+## Trace one request
+
+For a diagnostic run on the dedicated extractor above, temporarily count
+entries into the compact relation generator. This example uses a private
+method of the current adapter. Keep the probe outside timing loops.
+
+```python
+from unittest.mock import patch
+
+with inference_harness(model) as session:
+    generator = model.relation_pair_generator
+    if "relations" in session.enabled:
+        with patch.object(generator, "_compact", wraps=generator._compact) as compact:
+            prediction = request(model)
+            print("Compact calls", compact.call_count)
+    else:
+        prediction = request(model)
+    print("Installed", session.enabled)
+    print("Fallbacks", dict(session.fallbacks))
+
+assert prediction == reference
+```
+
+A positive count shows that the compact generator ran. Routed or noncompact
+calls can still go upstream. Check the fallback counters separately. The
+final number of predictions cannot tell you how many candidates were scored.
+Both contexts remove their temporary changes on exit.
+
 ## Group decoding
 
 Set `group_decode=True` to read probabilities and field choices together for nonexclusive Record groups. Each row keeps its original scoring and tie order. Exclusive fields still use the upstream group decoder.

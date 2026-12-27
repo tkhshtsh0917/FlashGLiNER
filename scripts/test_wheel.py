@@ -18,7 +18,7 @@ def main():
     check_wheel(wheel)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        (work / "tests").mkdir()
+        (work / "tests/checkpointing").mkdir(parents=True)
         with tarfile.open(sdist) as archive:
             for name in TESTS:
                 (work / name).write_bytes(archive.extractfile(f"{STEM}/{name}").read())
@@ -35,7 +35,7 @@ def main():
                 "-B",
                 "-c",
                 """
-import sys, sysconfig, pathlib, importlib.metadata
+import sys, sysconfig, pathlib, importlib.metadata, zipfile
 import gliner2, flashgliner
 expected = pathlib.Path(sysconfig.get_path("purelib")) / "flashgliner"
 actual = pathlib.Path(flashgliner.__file__).resolve().parent
@@ -43,10 +43,15 @@ if actual != expected.resolve() or gliner2.__version__ != sys.argv[1]:
     raise SystemExit(f"Unexpected import {actual}, GLiNER2 {gliner2.__version__}")
 if importlib.metadata.version("flashgliner") != sys.argv[2]:
     raise SystemExit("Unexpected FlashGLiNER version")
+with zipfile.ZipFile(sys.argv[3]) as dist:
+    for name in dist.namelist():
+        if name.startswith("flashgliner/") and (actual.parent / name).read_bytes() != dist.read(name):
+            raise SystemExit(f"Installed code differs from wheel: {name}")
 print(actual, gliner2.__version__)
 """,
                 version,
                 STEM.split("-", 1)[1],
+                str(wheel),
             ],
             cwd=work,
             env=env,
@@ -69,7 +74,10 @@ print(actual, gliner2.__version__)
             env=env,
             check=True,
         )
-        if "<skipped" in (work / "results.xml").read_text():
+        report = (work / "results.xml").read_text()
+        if version == "2.2.2" and "test_resume" not in report:
+            raise SystemExit("Checkpointing verification did not run")
+        if "<skipped" in report:
             raise SystemExit("Unexpected skipped tests")
 
 

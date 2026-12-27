@@ -38,6 +38,7 @@ import flashgliner
 assert 'gliner2' not in sys.modules
 assert 'torch' not in sys.modules
 assert 'flashgliner.fast_records' not in sys.modules
+assert 'flashgliner.checkpointing' not in sys.modules
 """,
             str(root),
         ],

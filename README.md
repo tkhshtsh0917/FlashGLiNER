@@ -18,6 +18,9 @@ checkpoint, tokenizer, schema and attention backend.
 Entity-only requests do not use these optimizations. Keep the checkpoint's
 candidate pool. Changing it can change predictions.
 
+The development snapshot also includes an [experimental checkpointing trial](docs/guides/checkpointing.md).
+It requires an explicit import and is absent from v0.1.0. The stable installation instructions below cover Record training and extraction.
+
 ## Install v0.1.0
 
 Use Python 3.11 or later and GLiNER2 **2.1.0, 2.2.0 or 2.2.2**. The examples

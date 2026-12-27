@@ -26,6 +26,9 @@ MODULES = {
         "fast_decode",
         "fast_relations",
         "record_cache",
+        "checkpointing/__init__",
+        "checkpointing/policy",
+        "checkpointing/trainer",
     )
 }
 TESTS = {
@@ -38,6 +41,13 @@ TESTS = {
         "test_extraction",
         "test_deberta",
         "test_training",
+        "checkpointing/__init__",
+        "checkpointing/conftest",
+        "checkpointing/test_loop",
+        "checkpointing/test_policy",
+        "checkpointing/test_resume",
+        "checkpointing/test_safety",
+        "checkpointing/test_training",
     )
 }
 LICENSES = {"LICENSE", "LICENSE-gliner2"}
@@ -92,6 +102,8 @@ def check_sdist(path):
         STEM,
         prefix + "flashgliner",
         prefix + "tests",
+        prefix + "tests/checkpointing",
+        prefix + "flashgliner/checkpointing",
         prefix + "flashgliner.egg-info",
     }
     with tarfile.open(path) as archive:

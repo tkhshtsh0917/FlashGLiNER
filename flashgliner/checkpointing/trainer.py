@@ -1,0 +1,372 @@
+"""Opt-in CPU verification and CUDA trials for GLiNER2 2.2.2."""
+
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+from functools import partial
+from importlib.metadata import version
+
+import gliner2
+import torch
+import transformers
+from gliner2.models.boundary import model as boundary
+from gliner2.models.boundary.engine import BoundaryExtractor
+from gliner2.training import trainer as upstream
+from torch.utils.checkpoint import checkpoint
+from transformers import modeling_layers
+from transformers.models.modernbert import modeling_modernbert as modernbert
+from transformers.models.modernbert.modeling_modernbert import (
+    ModernBertEncoderLayer,
+    ModernBertModel,
+)
+
+from flashgliner.fast_records import _is_upstream
+from flashgliner.harness import _temporary_attribute
+
+from .policy import ROWS, Decision, Policy, measure
+
+_GC14 = (0, 2, 4, 6, 8, 9, 11, 13, 15, 16, 18, 20, 22, 24)
+_MODES = {0: (), 14: _GC14, 25: tuple(range(25))}
+_OWNER = "_flashgliner_checkpoint_trial"
+
+
+@dataclass
+class Counts:
+    attempted: Counter[int] = field(default_factory=Counter)
+    completed: Counter[int] = field(default_factory=Counter)
+    fallbacks: Counter[str] = field(default_factory=Counter)
+    switches: int = 0
+
+
+def _check_methods():
+    for name in (
+        "train",
+        "_backward_one",
+        "_record_failed_batch",
+        "_flush_delayed_counters",
+    ):
+        method = vars(upstream.GLiNER2Trainer).get(name)
+        if not _is_upstream(method, upstream, f"ExtractorTrainer.{name}"):
+            raise RuntimeError(f"Custom Trainer method: {name}")
+    # In both pinned Transformers versions the model forward has exactly two wrappers.
+    forward = ModernBertModel.forward
+    for origin in ("transformers.utils.generic", "transformers.utils.output_capturing"):
+        if getattr(forward, "__globals__", {}).get("__name__") != origin:
+            raise RuntimeError("Custom ModernBERT forward")
+        forward = getattr(forward, "__wrapped__", None)
+    for method, module, name in (
+        (forward, modernbert, "ModernBertModel.forward"),
+        (ModernBertEncoderLayer.forward, modernbert, "ModernBertEncoderLayer.forward"),
+        (
+            ModernBertEncoderLayer.__call__,
+            modeling_layers,
+            "GradientCheckpointingLayer.__call__",
+        ),
+        (BoundaryExtractor.forward, boundary, "BoundaryExtractorModel.forward"),
+    ):
+        if not _is_upstream(method, module, name):
+            raise RuntimeError(f"Custom model method: {name}")
+
+
+def _cuda_environment():
+    if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+        raise RuntimeError("Expose exactly one CUDA device")
+    device = torch.device("cuda", torch.cuda.current_device())
+    if (
+        torch.__version__ != "2.14.1+cu130"
+        or torch.version.cuda != "13.0"
+        or version("kernels") != "0.17.3"
+        or torch.cuda.get_device_capability(device) != (8, 0)
+        or "A100-SXM4" not in torch.cuda.get_device_name(device)
+        or not torch.cuda.is_bf16_supported()
+    ):
+        raise RuntimeError("Expected an A100 SXM4 with CUDA 13.0 and kernels 0.17.3")
+    return device
+
+
+def _check_attention(encoder, deterministic):
+    backend = encoder.config._attn_implementation
+    if backend not in ("flash_attention_2", "kernels-community/flash-attn2"):
+        raise RuntimeError("Expected FlashAttention 2")
+    if encoder.config.hidden_size != 768 or encoder.config.num_hidden_layers != 25:
+        raise RuntimeError("Expected the 310M ModernBERT configuration")
+    for i, layer in enumerate(encoder.layers):
+        if (
+            type(layer.attn) is not modernbert.ModernBertAttention
+            or layer.attn.layer_idx != i
+            or layer.attn.config._attn_implementation != backend
+            or layer.attn.deterministic_flash_attn is not deterministic
+        ):
+            raise RuntimeError(f"Unexpected FA2 settings at layer {i}")
+
+
+def _check_config(trainer, cuda):
+    cfg = trainer.config
+    if (
+        trainer.device.type != ("cuda" if cuda else "cpu")
+        or trainer.is_distributed
+        or cfg.use_lora
+        or cfg.fp16
+        or cfg.bf16 is not cuda
+        or cfg.compile_model
+        or cfg.batch_size != ROWS
+        or cfg.gradient_accumulation_steps != 1
+        or cfg.num_workers != 0
+        or cfg.debug_global_steps
+        or cfg.skip_step_errors
+        or not cfg.strict_training
+        or cfg.ignore_nonfinite_losses
+        or not cfg.gradient_checkpointing
+        or type(cfg.deterministic) is not bool
+        or (not cuda and not cfg.deterministic)
+    ):
+        raise RuntimeError("Unsupported checkpoint trial configuration")
+    model = trainer.model
+    if (
+        type(model) is not BoundaryExtractor
+        or model.boundary_head.settings.candidate_pool != "per_query"
+        or type(model.encoder) is not ModernBertModel
+        or (not cuda and model.encoder.config._attn_implementation != "sdpa")
+        or model.encoder.gradient_checkpointing is not True
+    ):
+        raise TypeError("Expected a per_query boundary model with ModernBERT")
+
+
+def _check_target(trainer, *, cuda=False):
+    if (
+        gliner2.__version__ != "2.2.2"
+        or transformers.__version__ != ("5.22.1" if cuda else "5.20.2")
+        or torch.__version__.split("+")[0] != "2.14.1"
+    ):
+        raise RuntimeError("Unsupported library version for checkpoint trial")
+    if type(trainer) is not upstream.GLiNER2Trainer:
+        raise TypeError("Expected an unmodified GLiNER2Trainer")
+    _check_methods()
+    _check_config(trainer, cuda)
+    model = trainer.model
+    device = _cuda_environment() if cuda else torch.device("cpu")
+    if trainer.device.index not in (None, device.index) or any(
+        p.device != device or p.dtype != torch.float32 for p in model.parameters()
+    ):
+        raise RuntimeError("Expected FP32 parameters on the active device")
+    layers = tuple(model.encoder.layers)
+    if (
+        len(layers) != 25
+        or len(set(layers)) != 25
+        or any(type(layer) is not ModernBertEncoderLayer for layer in layers)
+    ):
+        raise TypeError("Expected 25 distinct ModernBERT layers")
+    for module in (model, model.encoder, *layers):
+        if "forward" in vars(module) or module._compiled_call_impl is not None:
+            raise RuntimeError("Custom or compiled model forward")
+    if cuda:
+        _check_attention(model.encoder, trainer.config.deterministic)
+    return layers
+
+
+def _check_flags(layers, fn, selected):
+    if (
+        type(fn) is not partial
+        or fn.func is not checkpoint
+        or fn.args
+        or fn.keywords.keys() != {"use_reentrant"}
+        or fn.keywords["use_reentrant"] is not False
+    ):
+        raise RuntimeError("Expected standard non-reentrant checkpointing")
+    for i, layer in enumerate(layers):
+        if (
+            layer.gradient_checkpointing is not (i in selected)
+            or getattr(layer, "_gradient_checkpointing_func", None) is not fn
+        ):
+            raise RuntimeError(f"Checkpoint configuration changed at layer {i}")
+
+
+@contextmanager
+def _observe(layers, fn, selected, *, verify):
+    # Pre-hooks also run on checkpoint replay, even when replay stops early.
+    calls = Counter()
+    reached_backward = False
+
+    def witness(grad):
+        # GC0 has no replay. Forward counts alone cannot prove a backward pass.
+        nonlocal reached_backward
+        reached_backward = True
+
+    def observe(i, layer, args):
+        _check_flags(layers, fn, selected)
+        if not layer.training:
+            raise RuntimeError("Training mode changed during a batch")
+        calls[i] += 1
+
+    with ExitStack() as stack:
+        for i, layer in enumerate(layers):
+            if i not in selected:
+                stack.enter_context(
+                    _temporary_attribute(layer, "gradient_checkpointing", False)
+                )
+            if verify:
+                stack.enter_context(
+                    layer.register_forward_pre_hook(partial(observe, i))
+                )
+        _check_flags(layers, fn, selected)
+        if verify:
+            stack.enter_context(layers[0].mlp.Wi.weight.register_hook(witness))
+        yield
+        _check_flags(layers, fn, selected)
+        if verify and any(calls[i] != 1 + (i in selected) for i in range(25)):
+            raise RuntimeError("Unexpected layer replay counts")
+        if verify and not reached_backward:
+            raise RuntimeError("No encoder backward pass")
+
+
+def _abort(batch, *, data_loader_step, error):
+    # Upstream records the input and skips OOM batches even in strict mode.
+    raise error
+
+
+@contextmanager
+def _claim(obj, owner):
+    attrs = vars(obj)
+    try:
+        if attrs.setdefault(_OWNER, owner) is not owner:
+            raise RuntimeError("Checkpoint trial already active")
+        yield
+    finally:
+        if attrs.get(_OWNER) is owner:
+            del attrs[_OWNER]
+
+
+def checkpoint_trial(trainer, policy: Policy, *, expected_batches: int, fixed14=False):
+    """Check one dedicated CPU trainer, with optional fixed-14 comparison arm."""
+    return _trial(trainer, policy, expected_batches, fixed14, cuda=False, verify=True)
+
+
+def cuda_checkpoint_trial(
+    trainer, policy: Policy, *, expected_batches: int, verify: bool, fixed14=False
+):
+    """Run a dedicated, pinned BF16 trainer. Use verify=False for measurements.
+
+    The caller sets deterministic mode on the trainer and every FA2 layer.
+    Benchmark code must separately verify actual attention dispatch before timing.
+    Leave this context outside the measured interval to drain delayed counters.
+    """
+    return _trial(trainer, policy, expected_batches, fixed14, cuda=True, verify=verify)
+
+
+@contextmanager
+def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
+    if type(verify) is not bool:
+        raise TypeError("Choose a verification or timing trial explicitly")
+    if type(expected_batches) is not int or expected_batches <= 0:
+        raise ValueError("Expected a positive number of micro-batches")
+    if type(policy) is not Policy or type(fixed14) is not bool:
+        raise TypeError("Invalid trial options")
+    layers = _check_target(trainer, cuda=cuda)
+    deterministic = trainer.config.deterministic
+    if verify and not deterministic:
+        raise RuntimeError("Verification requires deterministic algorithms")
+    model, encoder = trainer.model, trainer.model.encoder
+    fn = getattr(layers[0], "_gradient_checkpointing_func", None)
+    _check_flags(layers, fn, _MODES[25])
+    owner = object()
+    counts = Counts()
+    previous = None
+    last_position = None
+    original = trainer._backward_one
+
+    def check_installed():
+        if (
+            trainer.model is not model
+            or model.encoder is not encoder
+            or tuple(encoder.layers) != layers
+        ):
+            raise RuntimeError("Model changed during trial")
+        if (
+            getattr(trainer, _OWNER, None) is not owner
+            or getattr(encoder, _OWNER, None) is not owner
+            or "train" in vars(trainer)
+            or "_flush_delayed_counters" in vars(trainer)
+            or trainer._backward_one is not backward
+            or trainer._record_failed_batch is not _abort
+        ):
+            raise RuntimeError("Trial hooks changed")
+        if trainer.config.deterministic is not deterministic or (
+            torch.are_deterministic_algorithms_enabled() is not deterministic
+            or torch.is_deterministic_algorithms_warn_only_enabled()
+        ):
+            raise RuntimeError("Deterministic algorithm settings changed")
+        if verify:
+            _check_target(trainer, cuda=cuda)
+        else:
+            _check_config(trainer, cuda)
+            if cuda:
+                _check_attention(encoder, deterministic)
+        _check_flags(layers, fn, _MODES[25])
+
+    def backward(batch, step, use_amp, amp_dtype, *, is_last_micro=True):
+        nonlocal previous, last_position
+        check_installed()
+        if not model.training or not encoder.training or not is_last_micro:
+            raise RuntimeError("Expected one complete training micro-batch")
+        if use_amp is not cuda or (cuda and amp_dtype is not torch.bfloat16):
+            raise RuntimeError("Unexpected autocast mode")
+        if (
+            counts.attempted != counts.completed
+            or counts.attempted.total() >= expected_batches
+        ):
+            raise RuntimeError("Unexpected or incomplete micro-batch")
+        position = (trainer.epoch, step)
+        if last_position is not None:
+            epoch, index = last_position
+            if position not in ((epoch, index + 1), (epoch + 1, 0)):
+                raise RuntimeError("Discontinuous micro-batch sequence")
+        last_position = position
+        if fixed14:
+            if measure(batch) is None:
+                raise RuntimeError("Invalid fixed-14 comparison batch")
+            decision = Decision(14, "fixed")
+        else:
+            decision = policy.for_batch(batch)
+        mode = decision.layers
+        counts.attempted[mode] += 1
+        if mode == 25:
+            counts.fallbacks[decision.reason] += 1
+        if previous is not None and previous != mode:
+            counts.switches += 1
+        previous = mode
+        with _observe(layers, fn, _MODES[mode], verify=verify):
+            loss = original(
+                batch, step, use_amp, amp_dtype, is_last_micro=is_last_micro
+            )
+        check_installed()
+        # CUDA timing relies on the upstream device counter, drained at exit.
+        if verify and (not trainer._loss_finite_flag or not torch.isfinite(loss).all()):
+            raise RuntimeError("Nonfinite loss")
+        counts.completed[mode] += 1
+        return loss
+
+    with _claim(trainer, owner), _claim(encoder, owner), ExitStack() as stack:
+        for name in (
+            "train",
+            "_backward_one",
+            "_record_failed_batch",
+            "_flush_delayed_counters",
+        ):
+            if name in vars(trainer):
+                raise RuntimeError(f"Custom Trainer method: {name}")
+        stack.enter_context(
+            _temporary_attribute(trainer, "_record_failed_batch", _abort)
+        )
+        stack.enter_context(_temporary_attribute(trainer, "_backward_one", backward))
+        check_installed()
+        yield counts
+        check_installed()
+        if cuda or not verify:
+            if counts.completed and trainer._skip_counter is None:
+                raise RuntimeError("Missing delayed loss counter")
+            trainer._flush_delayed_counters()
+        if (
+            counts.attempted != counts.completed
+            or counts.completed.total() != expected_batches
+        ):
+            raise RuntimeError("Micro-batch counts do not match the plan")
