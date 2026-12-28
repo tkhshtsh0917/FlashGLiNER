@@ -30,6 +30,7 @@ __all__ = ["checkpoint_trial", "cuda_checkpoint_trial"]
 _GC14 = (0, 2, 4, 6, 8, 9, 11, 13, 15, 16, 18, 20, 22, 24)
 _MODES = {0: (), 14: _GC14, 25: tuple(range(25))}
 _OWNER = "_flashgliner_checkpoint_trial"
+_SANITIZER = "ExtractorTrainer._install_finite_grad_hooks.<locals>.sanitize"
 _TRAINER_METHODS = (
     "train",
     "_backward_one",
@@ -222,6 +223,44 @@ def _check_target(trainer, *, cuda=False):
     return layers
 
 
+def _check_finite_hooks(trainer, parameters):
+    # GLiNER2 2.2.2 registers one closure on every trainable parameter.
+    # A previous trainer's closure can still zero this trainer's gradients.
+    error = (
+        "Missing or conflicting GLiNER2 finite-loss hooks. Load a fresh model "
+        "and construct exactly one trainer for it."
+    )
+    handles = getattr(trainer, "_finite_grad_hook_handles", None)
+    if (
+        not parameters
+        or not isinstance(handles, list)
+        or len(handles) != len(parameters)
+    ):
+        raise RuntimeError(error)
+    sanitizer = None
+    for parameter, handle in zip(parameters, handles, strict=True):
+        hooks = parameter._backward_hooks
+        key = getattr(handle, "id", None)
+        if not hooks or key not in hooks:
+            raise RuntimeError(error)
+        if sanitizer is None:
+            sanitizer = hooks[key]
+            if (
+                not _is_upstream(sanitizer, upstream, _SANITIZER)
+                or sanitizer.__code__.co_freevars != ("self",)
+                or sanitizer.__closure__[0].cell_contents is not trainer
+            ):
+                raise RuntimeError(error)
+        if hooks[key] is not sanitizer:
+            raise RuntimeError(error)
+        # Other observers are allowed and must remain installed.
+        if len(hooks) > 1 and any(
+            i != key and _is_upstream(hook, upstream, _SANITIZER)
+            for i, hook in hooks.items()
+        ):
+            raise RuntimeError(error)
+
+
 def _check_flags(layers, fn, selected):
     if (
         type(fn) is not partial
@@ -243,12 +282,24 @@ def _check_flags(layers, fn, selected):
 def _observe(layers, fn, selected, *, verify):
     # Pre-hooks also run on checkpoint replay, even when replay stops early.
     calls = Counter()
-    reached_backward = False
+    reached_output = False
+    reached_weight = False
 
-    def witness(grad):
-        # GC0 has no replay. Forward counts alone cannot prove a backward pass.
-        nonlocal reached_backward
-        reached_backward = True
+    def witness_output(grad):
+        nonlocal reached_output
+        reached_output = True
+
+    def witness_weight(grad):
+        nonlocal reached_weight
+        reached_weight = True
+
+    def watch_output(layer, args, output):
+        # The upstream zero-loss fallback touches weights directly. Require
+        # a path through the original activation, even when no layers replay.
+        if calls[0] == 1:
+            if not output.requires_grad:
+                raise RuntimeError("No encoder backward path through layer 0")
+            stack.enter_context(output.register_hook(witness_output))
 
     def observe(i, layer, args):
         _check_flags(layers, fn, selected)
@@ -268,12 +319,13 @@ def _observe(layers, fn, selected, *, verify):
                 )
         _check_flags(layers, fn, selected)
         if verify:
-            stack.enter_context(layers[0].mlp.Wi.weight.register_hook(witness))
+            stack.enter_context(layers[0].register_forward_hook(watch_output))
+            stack.enter_context(layers[0].mlp.Wi.weight.register_hook(witness_weight))
         yield
         _check_flags(layers, fn, selected)
         if verify and any(calls[i] != 1 + (i in selected) for i in range(25)):
             raise RuntimeError("Unexpected layer replay counts")
-        if verify and not reached_backward:
+        if verify and not (reached_output and reached_weight):
             raise RuntimeError("No encoder backward pass")
 
 
@@ -324,6 +376,9 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
     if verify and not deterministic:
         raise RuntimeError("Verification requires deterministic algorithms")
     model, encoder = trainer.model, trainer.model.encoder
+    parameters = tuple(p for p in model.parameters() if p.requires_grad)
+    if not layers[0].mlp.Wi.weight.requires_grad:
+        raise RuntimeError("The first encoder input projection must be trainable")
     fn = getattr(layers[0], "_gradient_checkpointing_func", None)
     _check_flags(layers, fn, _MODES[25])
     owner = object()
@@ -359,6 +414,12 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
             _check_config(trainer, cuda)
             if cuda:
                 _check_attention(encoder, deterministic)
+        current = tuple(p for p in model.parameters() if p.requires_grad)
+        if len(current) != len(parameters) or any(
+            p is not initial for p, initial in zip(current, parameters, strict=True)
+        ):
+            raise RuntimeError("Trainable parameters changed during trial")
+        _check_finite_hooks(trainer, current)
         _check_flags(layers, fn, _MODES[25])
 
     def backward(batch, step, use_amp, amp_dtype, *, is_last_micro=True):
@@ -396,6 +457,14 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
             loss = original(
                 batch, step, use_amp, amp_dtype, is_last_micro=is_last_micro
             )
+            # The reported loss is detached by design. Inspect the original
+            # output metadata before accepting a synthetic zero-loss backward.
+            source_loss = trainer._last_train_outputs.get("total_loss")
+            if (
+                not isinstance(source_loss, torch.Tensor)
+                or not source_loss.requires_grad
+            ):
+                raise RuntimeError("Expected a differentiable total_loss")
         check_installed()
         # CUDA timing relies on the upstream device counter, drained at exit.
         if verify and (not trainer._loss_finite_flag or not torch.isfinite(loss).all()):

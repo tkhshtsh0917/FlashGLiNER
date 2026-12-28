@@ -10,6 +10,7 @@ import gliner2
 import pytest
 import torch
 from gliner2.models.boundary.model import BoundaryExtractorModel
+from gliner2.training import GLiNER2Trainer
 
 from flashgliner import checkpointing, fast_records
 from flashgliner.checkpointing import Policy, measure
@@ -44,6 +45,135 @@ def trainer(tmp_path):
 
 def _backward(trainer, batch, step=0):
     return trainer._backward_one(batch, step, False, None)
+
+
+def test_reject_reused_model_after_nonfinite_loss(trainer, tmp_path):
+    def contaminate(model, args, result):
+        return {"total_loss": result["total_loss"] * float("nan")}
+
+    batch = make_batch(trainer)
+    with (
+        trainer.model.register_forward_hook(contaminate),
+        pytest.raises(RuntimeError, match="Nonfinite loss"),
+        checkpoint_trial(trainer, Policy(), expected_batches=1),
+    ):
+        _backward(trainer, batch)
+    trainer.model.zero_grad()
+    assert not trainer._loss_finite_flag
+    other = GLiNER2Trainer(trainer.model, trainer.config)
+    weight = trainer.model.encoder.layers[0].mlp.Wi.weight
+    hooks = dict(weight._backward_hooks)
+    assert len(hooks) == 2
+    for owner in (trainer, other):
+        with (
+            pytest.raises(RuntimeError, match="fresh model"),
+            checkpoint_trial(owner, Policy(), expected_batches=1),
+        ):
+            pytest.fail("Accepted two trainers on a single model")
+        assert weight._backward_hooks == hooks
+        assert "_backward_one" not in vars(owner)
+        assert "_record_failed_batch" not in vars(owner)
+
+    fresh = make_trainer(tmp_path / "fresh")
+    fresh.model.load_state_dict(trainer.model.state_dict())
+    with checkpoint_trial(fresh, Policy(), expected_batches=1):
+        _backward(fresh, make_batch(fresh))
+    assert fresh.model.encoder.layers[0].mlp.Wi.weight.grad.abs().max() > 0
+
+
+@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("fault", ["duplicate", "removed", "foreign"])
+def test_changed_finite_hooks(trainer, verify, fault):
+    batch = make_batch(trainer)
+    with (
+        pytest.raises(RuntimeError, match="finite-loss"),
+        _trial(trainer, Policy(), 1, False, cuda=False, verify=verify) as stats,
+    ):
+        if fault == "duplicate":
+            GLiNER2Trainer(trainer.model, trainer.config)
+        elif fault == "removed":
+            trainer._finite_grad_hook_handles[-1].remove()
+        else:
+            # The copied trainer has the handles, but the closure owns the original.
+            other = copy(trainer)
+            for handle in trainer._finite_grad_hook_handles:
+                handle.remove()
+            other._install_finite_grad_hooks()
+            trainer._finite_grad_hook_handles = other._finite_grad_hook_handles
+        _backward(trainer, batch)
+    assert not stats.attempted
+
+
+@pytest.mark.parametrize("mode", [0, 14, 25])
+@pytest.mark.parametrize("fault", ["missing", "detached", "zero"])
+def test_loss_connection(trainer, mode, fault):
+    def replace_loss(model, args, result):
+        loss = result["total_loss"]
+        if fault == "missing":
+            return {}
+        if fault == "detached":
+            return {"total_loss": loss.detach()}
+        return {"total_loss": loss * 0}
+
+    batch = make_batch(trainer)
+    policy = Policy(gc0=(measure(batch),)) if mode == 0 else Policy()
+    expected = (
+        nullcontext()
+        if fault == "zero"
+        else pytest.raises(RuntimeError, match="total_loss")
+    )
+    with (
+        trainer.model.register_forward_hook(replace_loss),
+        expected,
+        checkpoint_trial(
+            trainer, policy, expected_batches=1, fixed14=mode == 14
+        ) as stats,
+    ):
+        _backward(trainer, batch)
+    assert stats.attempted == {mode: 1}
+    assert stats.completed == ({mode: 1} if fault == "zero" else {})
+
+
+def test_gc0_parameter_touch_does_not_prove_encoder_backward(trainer):
+    def touch(model, args, result):
+        return {"total_loss": model.encoder.layers[0].mlp.Wi.weight.sum() * 0}
+
+    batch = make_batch(trainer)
+    policy = Policy(gc0=(measure(batch),))
+    with (
+        trainer.model.register_forward_hook(touch),
+        pytest.raises(RuntimeError, match="No encoder backward"),
+        checkpoint_trial(trainer, policy, expected_batches=1) as stats,
+    ):
+        _backward(trainer, batch)
+    assert stats.attempted == {0: 1} and not stats.completed
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_activation_hook_cleanup_preserves_observers(trainer, interrupt):
+    layer = trainer.model.encoder.layers[0]
+    captured = []
+
+    def capture(module, args, output):
+        captured.append(output)
+
+    def observer(gradient):
+        if interrupt:
+            raise KeyboardInterrupt
+
+    batch = make_batch(trainer)
+    policy = Policy(gc0=(measure(batch),))
+    weight = layer.mlp.Wi.weight
+    with layer.register_forward_hook(capture), weight.register_hook(observer):
+        hooks = dict(weight._backward_hooks)
+        with (
+            pytest.raises(KeyboardInterrupt) if interrupt else nullcontext(),
+            checkpoint_trial(trainer, policy, expected_batches=1),
+        ):
+            _backward(trainer, batch)
+        assert list(layer._forward_hooks.values()) == [capture]
+        assert weight._backward_hooks == hooks
+        assert len(captured) == 1 and not captured[0]._backward_hooks
 
 
 @pytest.mark.parametrize("verify", [True, False])

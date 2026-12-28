@@ -8,7 +8,7 @@ from gliner2.processing.targets import TargetCapacityError
 
 from flashgliner import fast_records
 from flashgliner.checkpointing import Limits, Policy
-from flashgliner.checkpointing.trainer import checkpoint_trial
+from flashgliner.checkpointing.trainer import _trial, checkpoint_trial
 
 from .test_training import make_batch, make_trainer
 
@@ -149,6 +149,30 @@ def test_nonfinite_is_not_counted_as_completion(training):
         trainer.train(train_data=rows)
     assert stats.attempted == {0: 1} and not stats.completed
     assert trainer.global_step == 0
+
+
+@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("fault", ["missing", "detached"])
+def test_invalid_loss_stops_before_optimizer(training, verify, fault):
+    trainer, rows = training
+
+    def invalid_output(module, args, result):
+        if fault == "missing":
+            return {}
+        return {"total_loss": result["total_loss"].detach()}
+
+    with (
+        trainer.model.register_forward_hook(invalid_output),
+        patch.object(
+            trainer, "_optimizer_step", wraps=trainer._optimizer_step
+        ) as update,
+        pytest.raises(RuntimeError, match="total_loss"),
+        _trial(trainer, SMALL, 2, False, cuda=False, verify=verify) as stats,
+    ):
+        trainer.train(train_data=rows)
+    update.assert_not_called()
+    assert trainer.global_step == 0
+    assert stats.attempted == {0: 1} and not stats.completed
 
 
 def test_over_capacity_stops_before_backward(training):
