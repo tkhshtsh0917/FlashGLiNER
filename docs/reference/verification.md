@@ -9,7 +9,9 @@ Use Python 3.12 and a separate environment for each GLiNER2 version. The wheel m
 ```bash
 version=2.2.2
 python -m pip install "gliner2[local,train]==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
-python -m pytest -q tests
+CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 \
+  TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+  python -m pytest -q -W error tests
 ```
 
 The checks cover the following cases.
@@ -25,7 +27,34 @@ The checks cover the following cases.
 The [checkpointing trial](../guides/checkpointing.md) runs only in the
 pinned 2.2.2 test environment. Both Python versions exercise continuous
 updates, restarts at two mode boundaries, weight reload, interruption and
-restoration. These CPU checks establish no GPU performance result.
+restoration. The suite also injects errors during forward, backward, the
+optimizer step and evaluation. Those tests exercise cleanup and accounting
+on CPU. Regression tests cover a second trainer attached to the same model,
+missing and detached losses, a zero loss with a valid backward path and
+target capacity overflow. They cannot establish GPU memory capacity or speed.
+
+### Evaluate a checkpointing change
+
+1. **Capacity.** Run the heaviest batches and transitions first, with
+   optimizer state allocated. Track peak allocated and reserved memory,
+   failures and skipped inputs. Repeat the same inputs and include evaluation,
+   saving and a restart. A full-checkpoint fallback can still exhaust memory.
+2. **Correctness.** Repeat the baseline from identical initial state to
+   establish determinism. Check the consumed inputs and targets, proposals,
+   loss terms, gradients, updated weights, optimizer, scheduler and random
+   state. Compare again after switching modes, exiting and restarting.
+3. **Timing.** Use fresh processes with the same training settings in every
+   arm. Alternate the order of the arms while preserving input order within
+   each arm. Exclude warmup and synchronize the GPU at both timing boundaries.
+   Report update time separately from a run that includes input preparation,
+   evaluation and saving.
+
+Compare adaptive selection with both full checkpointing and a fixed
+14-layer control if that control fits. Keep the Record patch, model,
+attention backend, precision and allocator identical. Record the exact
+versions, hardware, batch mix, mode counts and limits with the result.
+The [trial counters](api.md#run-a-trial) cannot verify sample order or
+prove that optimizer updates succeeded.
 
 ## Japanese ModernBERT reference measurements
 

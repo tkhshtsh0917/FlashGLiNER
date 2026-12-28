@@ -18,8 +18,10 @@ checkpoint, tokenizer, schema and attention backend.
 Entity-only requests do not use these optimizations. Keep the checkpoint's
 candidate pool. Changing it can change predictions.
 
-The development snapshot also includes an [experimental checkpointing trial](docs/guides/checkpointing.md).
-It requires an explicit import and is absent from v0.1.0. The stable installation instructions below cover Record training and extraction.
+**Development builds only.** You can also [test selective activation
+checkpointing](docs/guides/checkpointing.md) with a 25-layer ModernBERT
+encoder and GLiNER2 2.2.2. Start with the [development checkout](docs/install.md#development-checkout).
+The stable v0.1.0 packages below cover Record training and extraction.
 
 ## Install v0.1.0
 
@@ -130,7 +132,7 @@ switching from a standalone notebook copy. The
 The full source checkout includes the guides and development scripts.
 The Python source distribution includes the package and CPU tests.
 
-- Run `python -m pytest -q tests` with the [CPU test dependencies](docs/reference/verification.md).
+- Follow the [CPU test setup](docs/reference/verification.md#run-the-checks) to pin dependencies and hide CUDA devices before starting pytest.
 - Run `mise run build` to build the source distribution and wheel and check their contents.
 - Run `mise run docs` for a strict Zensical build or `mise run docs-serve` for a live preview.
 

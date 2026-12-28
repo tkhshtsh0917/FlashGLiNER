@@ -2,6 +2,9 @@
 
 FlashGLiNER requires Python 3.11 or newer. The examples use Python 3.12. The base package requests `gliner2[local]` and works without extra CUDA extensions.
 
+The release commands install v0.1.0. For selective activation checkpointing,
+skip to [Development checkout](#development-checkout).
+
 ## Choose your environment
 
 **Existing environment or Colab.** If GLiNER2 **2.1.0, 2.2.0 or 2.2.2** is already installed, you can omit the example pin `"gliner2==2.2.2"`. Preview your chosen install command with `--dry-run`. For example, to add the training and FA2 dependencies, start with the following check.
@@ -64,6 +67,53 @@ You can combine `train` with any of these extras. Each extra installs dependenci
 On macOS, start with the base package or `.[train]`. The `flashdeberta` extra depends on Triton, which has no macOS wheel in the tested versions. Avoid `--all-extras` there. Installing `fa2` on CPU does not enable CUDA.
 
 The `fa2` extra requests `transformers[kernels]` and Hugging Face `kernels`. It does not build or install `flash-attn`. The first use can download executable code from the Hub. For offline runs, [test the cached kernel in a separate process](guides/compatibility.md#check-offline-execution). We observed an eager fallback on one of the two tested stacks. Some Transformers versions already depend on `kernels`, so its presence alone does not tell you which backend ran.
+
+## Development checkout
+
+Use this section only if your checkout contains
+`flashgliner/checkpointing/trainer.py`. Start a fresh Python 3.11 or 3.12
+environment for each target. Run the commands from the directory containing
+`pyproject.toml`. The trial checks narrower versions than the package requires.
+
+**CPU verification.** Install the CPU build of PyTorch 2.14.1 for your
+platform first. Hide CUDA devices before starting Python, including when
+running a notebook kernel. The shell settings below apply to the current
+terminal session.
+
+```sh
+export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+export TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+python -m pip install ".[train]" "gliner2==2.2.2" "torch==2.14.1" "transformers==5.20.2" "pytest==9.2.0"
+python -m pip check
+python -m pytest -q -W error tests/checkpointing
+```
+
+**CUDA trial.** Use a separate shell and environment with one visible
+A100 SXM4. Install the CUDA 13.0 build of PyTorch 2.14.1 first. Preview
+the resolution, then remove `--dry-run` if the existing CUDA build is retained.
+
+```sh
+python -m pip install --dry-run ".[train,fa2]" "gliner2==2.2.2" "torch==2.14.1+cu130" "transformers==5.22.1" "kernels==0.17.3"
+```
+
+Run `python -m pip check` after installation. In a directory **outside**
+the checkout, verify which copy Python imports.
+
+```python
+from importlib.metadata import version
+from flashgliner.checkpointing import trainer
+
+print(version("flashgliner"), trainer.__file__)
+for package in ("gliner2", "torch", "transformers"):
+    print(package, version(package))
+```
+
+Compare the versions with the target above. A successful import does
+not check trial compatibility. The default project lock also serves
+other workloads and can select newer versions.
+Keep the wheel checksum with each measurement. A version alone cannot
+distinguish two local builds of the same revision. The CUDA trial requires
+[separate configuration and execution checks](guides/checkpointing.md#prepare-a-cuda-trial).
 
 ## Verify the environment
 

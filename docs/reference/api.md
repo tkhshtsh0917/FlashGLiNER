@@ -1,5 +1,11 @@
 # Python API
 
+| Task | Entry point | Lifetime |
+| --- | --- | --- |
+| Extract relations and Records | [`inference_harness`](#inference_harness) | One model, inside a context |
+| Train with Records | [`fast_records`](#fast_records) | All Record heads in one process |
+| Inspect a batch or test selective recomputation | [Checkpointing trial](#checkpointing-trial) | One decision or one dedicated trainer, development builds only |
+
 ## inference_harness
 
 ```text
@@ -46,3 +52,129 @@ The final prediction count can also mislead. In our [eight-sentence test](verifi
 `fast_records.apply()` installs a process-wide patch. `fast_records.revert()` restores the functions owned by that copy. Both return `None`. Nested ownership is unsupported. A different copy attempting to install, an unsupported version, a missing PyTorch operation or a conflicting replacement raises `RuntimeError`.
 
 See [training](../guides/training.md) for the recommended lifetime and notebook setup.
+
+## Checkpointing trial
+
+!!! warning "Experimental API"
+    Use a [development checkout](../install.md#development-checkout).
+    The v0.1.0 wheel has no `flashgliner.checkpointing` module.
+    These names and signatures describe the current experiment and may change.
+
+| Import from | Entry points | Effect |
+| --- | --- | --- |
+| `flashgliner.checkpointing` | `Limits`, `Policy`, `Decision`, `measure` | Inspect CPU masks and select a layer count. No trainer changes. |
+| `flashgliner.checkpointing.trainer` | `checkpoint_trial`, `cuda_checkpoint_trial` | Temporarily control a dedicated trainer. The CPU and CUDA requirements differ. |
+
+The trial returns its counters through the context manager. Treat those
+objects as reports. Their constructors and the internal training hooks
+are implementation details.
+
+### Inspect a batch
+
+```python
+from flashgliner.checkpointing import Decision, Limits, Policy, measure
+```
+
+| Call | Result |
+| --- | --- |
+| `Limits(slots, tokens, word_width, words)` | Four positive Python integers. Pass them in the order below or use keywords. |
+| `measure(batch)` | A `Limits` instance or `None` if the input cannot qualify for less recomputation. |
+| `Policy(gc0=(), gc14=())` | An immutable policy. Each argument is a tuple of `Limits`. Use a trailing comma for a one-element tuple. |
+| `policy.decide(shape, *, rows=32)` | A `Decision` for a measured shape. Useful when testing boundaries. |
+| `policy.for_batch(batch)` | A `Decision` for the current CPU batch, including a reason if the masks fail validation. |
+
+Given a 32-row batch after collation, the four dimensions are
+
+| Field | Source |
+| --- | --- |
+| `slots` | Number of elements in `attention_mask`, including padding |
+| `tokens` | Sum of the binary token mask, including the schema |
+| `word_width` | Second dimension of `text_word_mask` |
+| `words` | Sum of the word mask, including any prepended choice words |
+
+Use two-dimensional, right-padded CPU masks with `torch.long` tokens and
+`torch.bool` words. When present, companion inputs must match the mask
+shapes and per-row length lists must agree with the masks. The decision
+checks shape and counts. It cannot validate the labels or estimate free memory.
+
+`Decision.layers` is the number of layers to checkpoint. The encoder still
+executes all 25 layers in the forward pass. A match requires all four values
+to be at or below the limits of **one** entry. The policy checks `gc0` first,
+then `gc14`. See the [worked example](../guides/checkpointing.md#choose-a-mode).
+
+| `Decision.reason` | Interpretation |
+| --- | --- |
+| `qualified` | A range matched. Read `layers` to distinguish 0 from 14. |
+| `unconfigured`, `outside_limits` | No ranges were supplied or none covered the batch. Keep 25. |
+| `row_count`, `unknown_shape`, `invalid_shape` | The row count or shape cannot qualify. Keep 25. |
+| `missing_mask`, `non_cpu_mask`, `invalid_mask`, `empty_mask`, `mask_dtype` | Check the location, dimensions and types of the collated masks. Keep 25. |
+| `mismatched_inputs`, `mismatched_counts`, `invalid_counts`, `invalid_width`, `non_binary`, `invalid_padding` | Inspect the batch before training. The policy selects 25, but the model can still reject the input. |
+
+### Run a trial
+
+Import these context managers from `flashgliner.checkpointing.trainer`.
+They require the [dedicated trainer setup](../guides/checkpointing.md#choose-the-model-and-trainer).
+
+```text
+checkpoint_trial(trainer, policy, *, expected_batches, fixed14=False,
+                 max_missing_entities=None, allow_truncation=False)
+cuda_checkpoint_trial(trainer, policy, *, expected_batches, verify, fixed14=False,
+                      max_missing_entities=None, allow_truncation=False)
+```
+
+- `expected_batches` is a positive integer. Include every training micro-batch
+  inside the context, including warmup. Exclude evaluation batches.
+- `policy` must be a `Policy`. With `fixed14=False`, an empty policy retains
+  full checkpointing. Each training batch gets a fresh decision.
+- **`fixed14=True` bypasses all policy limits.** It forces the same 14 layers
+  on every measurable batch and raises on an unmeasurable batch. Test this
+  control separately for memory safety.
+- CPU always verifies. On CUDA, pass a boolean `verify` explicitly. Use
+  `True` for deterministic checks and `False` for [timing](../guides/checkpointing.md#prepare-a-cuda-trial).
+  The flag controls checks. Configure determinism and FA2 separately.
+
+Both contexts yield a `Counts` object. Read it after a successful exit.
+Treat the counters as read-only.
+
+Both require `on_capacity_exceeded="raise"`. Leave `max_missing_entities=None`
+when `allow_invalid_samples=False`. With `True`, supply a nonnegative integer
+limit per context for missing training entity positions. Evaluation permits
+zero misses. To accept intentional word truncation, set `allow_truncation=True`.
+See [input checks and resumption](../guides/checkpointing.md#account-for-unaligned-entities).
+
+Use one freshly constructed model per trainer. If the trial reports a
+finite-loss hook conflict, reload the weights into a fresh model and build
+a new trainer. Do not remove or replace existing gradient hooks to bypass
+the check.
+
+| Attribute | Meaning |
+| --- | --- |
+| `attempted` | Training micro-batches that reached mode selection, keyed by 0, 14 or 25 |
+| `completed` | Backward calls that returned and passed the immediate checks, keyed by mode |
+| `fallbacks` | Reasons for choosing 25 on attempted batches, including `unconfigured` |
+| `switches` | Changes between consecutive attempted modes. The first selection counts as zero changes. |
+| `train_inputs`, `eval_inputs` | Separate input diagnostics. Counts reflect collation, including rejected batches. |
+
+Each input report has the following fields. A failed or incomplete check
+cannot establish that the source data was intact.
+
+| Field | Unit |
+| --- | --- |
+| `invalid_rows`, `sanitized_rows` | Training records that validation would discard or change, respectively. Changes include loss of effective Record field constraints |
+| `input_rows`, `dropped_rows` | Rows offered to the collator and rows it omitted |
+| `truncated_rows` | Rows actually shortened by the effective word limit |
+| `affected_rows`, `missing_entities` | Rows with unresolved entity positions and number of such positions, counted with an explicit budget |
+| `incomplete_batches` | Collations that failed before the counts could be completed |
+| `prebuilt_batches` | Training batches without a matching in-context collation |
+
+Start a fresh `trainer.train()` run with all gradients set to `None`.
+The trial checks supervision per training batch and per evaluation row.
+See [input constraints](../guides/checkpointing.md#preserve-record-and-relation-targets)
+before converting raw records.
+
+An invalid option type raises `TypeError`. An invalid batch budget raises
+`ValueError`. Incompatible models can raise `TypeError`. Unsupported setups,
+changed hooks, missing or detached training loss, incomplete runs and
+failed checks can raise `RuntimeError`.
+An error can surface during context exit. See [failure handling](../guides/checkpointing.md#handle-out-of-memory-errors)
+before reusing a trainer.

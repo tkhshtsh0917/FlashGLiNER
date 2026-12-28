@@ -40,3 +40,36 @@ See [verification](../reference/verification.md) for the coverage of the CPU sui
 ## Development checks
 
 The [checkpointing trial](checkpointing.md) is a separate experiment. Applying the Record patch alone leaves the encoder checkpoint settings unchanged.
+
+Before starting a trial, [check the model and trainer](checkpointing.md#choose-the-model-and-trainer).
+If your application overrides `_record_failed_batch`, see
+[how to handle out-of-memory errors](checkpointing.md#handle-out-of-memory-errors)
+inside and outside the trial.
+
+### Combine the two controls
+
+In a fresh process, keep the Record patch in place for the entire comparison.
+The trainer context changes which encoder layers are recomputed. Leaving it
+does not remove the Record patch. The standalone Colab file only provides
+the Record patch.
+
+This CPU example assumes the [dedicated trainer and dataset](checkpointing.md#choose-the-model-and-trainer)
+are ready to run their **first** update. Use this block in place of the
+training call in that example, inside the lifetime of the output directory.
+
+```python
+from flashgliner import fast_records
+from flashgliner.checkpointing import Policy
+from flashgliner.checkpointing.trainer import checkpoint_trial
+
+fast_records.apply()
+try:
+    with checkpoint_trial(trainer, Policy(), expected_batches=1) as counts:
+        trainer.train(train_data=train_data)
+    assert counts.completed == {25: 1}
+finally:
+    fast_records.revert()
+```
+
+For a separate run, reload the same initial weights into a fresh model and
+construct a new trainer. Keep the Record patch identical in both runs.
