@@ -5,5 +5,7 @@ include flashgliner/fast_decode.py flashgliner/fast_relations.py flashgliner/rec
 include tests/conftest.py tests/test_public_api.py tests/test_inference_safety.py
 include tests/test_record_ownership.py tests/test_training.py tests/test_extraction.py
 include tests/test_deberta.py
+include flashgliner/checkpointing/_inputs.py tests/checkpointing/test_inputs.py
+include tests/checkpointing/test_supervision.py
 include flashgliner/checkpointing/__init__.py flashgliner/checkpointing/policy.py flashgliner/checkpointing/trainer.py
 include tests/checkpointing/__init__.py tests/checkpointing/conftest.py tests/checkpointing/test_loop.py tests/checkpointing/test_policy.py tests/checkpointing/test_resume.py tests/checkpointing/test_safety.py tests/checkpointing/test_training.py

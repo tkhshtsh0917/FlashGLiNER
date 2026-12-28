@@ -27,6 +27,7 @@ MODULES = {
         "fast_relations",
         "record_cache",
         "checkpointing/__init__",
+        "checkpointing/_inputs",
         "checkpointing/policy",
         "checkpointing/trainer",
     )
@@ -43,6 +44,8 @@ TESTS = {
         "test_training",
         "checkpointing/__init__",
         "checkpointing/conftest",
+        "checkpointing/test_inputs",
+        "checkpointing/test_supervision",
         "checkpointing/test_loop",
         "checkpointing/test_policy",
         "checkpointing/test_resume",

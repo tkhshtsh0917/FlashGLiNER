@@ -31,3 +31,24 @@ def isolated_seed():
         )
         torch.random.default_generator.manual_seed(42)
         yield
+
+
+@pytest.fixture
+def trial(tmp_path):
+    from .test_training import make_trainer
+
+    t = make_trainer(tmp_path)
+    t.config.max_steps = t.config.num_epochs = 1
+    t.config.pin_memory = False
+    t.config.eval_strategy = "no"
+    try:
+        yield t
+    finally:
+        if t.progress_bar is not None:
+            t.progress_bar.close()
+        assert "_prepare_data" not in vars(t)
+        assert "_backward_one" not in vars(t)
+        assert (
+            not {"collate_fn_train", "collate_fn_inference", "_build_outputs"}
+            & vars(t.processor).keys()
+        )

@@ -183,6 +183,7 @@ def test_activation_hook_cleanup_preserves_observers(trainer, interrupt):
     [
         ("on_capacity_exceeded", "skip_sample"),
         ("on_capacity_exceeded", "truncate_with_warning"),
+        ("allow_invalid_samples", True),
     ],
 )
 def test_require_intact_targets(trainer, option, value, when, verify):

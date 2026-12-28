@@ -23,6 +23,7 @@ from transformers.models.modernbert.modeling_modernbert import (
 from flashgliner.fast_records import _is_upstream
 from flashgliner.harness import _temporary_attribute
 
+from ._inputs import InputAudit, InputCounts
 from .policy import ROWS, Decision, Policy, measure
 
 __all__ = ["checkpoint_trial", "cuda_checkpoint_trial"]
@@ -33,6 +34,7 @@ _OWNER = "_flashgliner_checkpoint_trial"
 _SANITIZER = "ExtractorTrainer._install_finite_grad_hooks.<locals>.sanitize"
 _TRAINER_METHODS = (
     "train",
+    "_prepare_data",
     "_backward_one",
     "_record_failed_batch",
     "_flush_delayed_counters",
@@ -45,6 +47,8 @@ class Counts:
     completed: Counter[int] = field(default_factory=Counter)
     fallbacks: Counter[str] = field(default_factory=Counter)
     switches: int = 0
+    train_inputs: InputCounts = field(default_factory=InputCounts)
+    eval_inputs: InputCounts = field(default_factory=InputCounts)
 
 
 def _method_conflict(name: str, *, on_class: bool) -> RuntimeError:
@@ -346,13 +350,37 @@ def _claim(obj, owner):
             del attrs[_OWNER]
 
 
-def checkpoint_trial(trainer, policy: Policy, *, expected_batches: int, fixed14=False):
+def checkpoint_trial(
+    trainer,
+    policy: Policy,
+    *,
+    expected_batches: int,
+    fixed14=False,
+    max_missing_entities: int | None = None,
+    allow_truncation=False,
+):
     """Check one dedicated CPU trainer, with optional fixed-14 comparison arm."""
-    return _trial(trainer, policy, expected_batches, fixed14, cuda=False, verify=True)
+    return _trial(
+        trainer,
+        policy,
+        expected_batches,
+        fixed14,
+        cuda=False,
+        verify=True,
+        max_missing_entities=max_missing_entities,
+        allow_truncation=allow_truncation,
+    )
 
 
 def cuda_checkpoint_trial(
-    trainer, policy: Policy, *, expected_batches: int, verify: bool, fixed14=False
+    trainer,
+    policy: Policy,
+    *,
+    expected_batches: int,
+    verify: bool,
+    fixed14=False,
+    max_missing_entities: int | None = None,
+    allow_truncation=False,
 ):
     """Run a dedicated, pinned BF16 trainer. Use verify=False for measurements.
 
@@ -360,11 +388,30 @@ def cuda_checkpoint_trial(
     Benchmark code must separately verify actual attention dispatch before timing.
     Leave this context outside the measured interval to drain delayed counters.
     """
-    return _trial(trainer, policy, expected_batches, fixed14, cuda=True, verify=verify)
+    return _trial(
+        trainer,
+        policy,
+        expected_batches,
+        fixed14,
+        cuda=True,
+        verify=verify,
+        max_missing_entities=max_missing_entities,
+        allow_truncation=allow_truncation,
+    )
 
 
 @contextmanager
-def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
+def _trial(
+    trainer,
+    policy,
+    expected_batches,
+    fixed14,
+    *,
+    cuda,
+    verify,
+    max_missing_entities=None,
+    allow_truncation=False,
+):
     if type(verify) is not bool:
         raise TypeError("Choose a verification or timing trial explicitly")
     if type(expected_batches) is not int or expected_batches <= 0:
@@ -383,6 +430,7 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
     _check_flags(layers, fn, _MODES[25])
     owner = object()
     counts = Counts()
+    inputs = InputAudit(trainer, counts, max_missing_entities, allow_truncation)
     previous = None
     last_position = None
     original = trainer._backward_one
@@ -414,6 +462,7 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
             _check_config(trainer, cuda)
             if cuda:
                 _check_attention(encoder, deterministic)
+        inputs.check()
         current = tuple(p for p in model.parameters() if p.requires_grad)
         if len(current) != len(parameters) or any(
             p is not initial for p, initial in zip(current, parameters, strict=True)
@@ -440,6 +489,7 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
             if position not in ((epoch, index + 1), (epoch + 1, 0)):
                 raise RuntimeError("Discontinuous micro-batch sequence")
         last_position = position
+        inputs.consume(batch)
         if fixed14:
             if measure(batch) is None:
                 raise RuntimeError("Invalid fixed-14 comparison batch")
@@ -480,6 +530,7 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
             _temporary_attribute(trainer, "_record_failed_batch", _abort)
         )
         stack.enter_context(_temporary_attribute(trainer, "_backward_one", backward))
+        inputs.install(stack)
         check_installed()
         yield counts
         check_installed()
