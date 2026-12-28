@@ -1,17 +1,27 @@
 """Negative controls for one dedicated CPU trainer."""
 
+from contextlib import nullcontext
 from copy import copy
+from dataclasses import replace
 from functools import wraps
+from unittest.mock import patch
 
 import gliner2
 import pytest
 import torch
+from gliner2.models.boundary.model import BoundaryExtractorModel
 
-from flashgliner import fast_records
+from flashgliner import checkpointing, fast_records
 from flashgliner.checkpointing import Policy, measure
-from flashgliner.checkpointing.trainer import checkpoint_trial
+from flashgliner.checkpointing import trainer as trial_api
+from flashgliner.checkpointing.trainer import _trial, checkpoint_trial
 
 from .test_training import make_batch, make_trainer
+
+
+def test_checkpointing_exports():
+    assert set(checkpointing.__all__) == {"Limits", "Decision", "Policy", "measure"}
+    assert set(trial_api.__all__) == {"checkpoint_trial", "cuda_checkpoint_trial"}
 
 
 @pytest.fixture
@@ -29,10 +39,35 @@ def trainer(tmp_path):
         assert "_record_failed_batch" not in vars(trainer)
         for layer in encoder.layers:
             assert not layer._forward_pre_hooks
+            assert not layer._forward_hooks
 
 
 def _backward(trainer, batch, step=0):
     return trainer._backward_one(batch, step, False, None)
+
+
+@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("on_capacity_exceeded", "skip_sample"),
+        ("on_capacity_exceeded", "truncate_with_warning"),
+    ],
+)
+def test_require_intact_targets(trainer, option, value, when, verify):
+    if when == "before":
+        setattr(trainer.config, option, value)
+    with (
+        pytest.raises(RuntimeError, match=option),
+        _trial(trainer, Policy(), 1, False, cuda=False, verify=verify) as stats,
+    ):
+        if when == "before":
+            pytest.fail("Trial accepted silent target changes")
+        setattr(trainer.config, option, value)
+        _backward(trainer, make_batch(trainer))
+    if when == "during":
+        assert not stats.attempted
 
 
 def test_reentry_and_evaluation(trainer):
@@ -110,15 +145,40 @@ def test_second_owner_does_not_displace_first(trainer):
     assert "_flashgliner_checkpoint_trial" not in vars(other)
 
 
-def test_keep_foreign_replacement(trainer):
+@pytest.mark.parametrize("name", ["_backward_one", "_record_failed_batch"])
+def test_keep_foreign_replacement(trainer, name):
     replacement = object()
     with (
         pytest.raises(RuntimeError, match="hooks changed"),
         checkpoint_trial(trainer, Policy(), expected_batches=1),
     ):
-        trainer._backward_one = replacement
-    assert trainer._backward_one is replacement
-    del trainer._backward_one
+        setattr(trainer, name, replacement)
+    assert vars(trainer)[name] is replacement
+    delattr(trainer, name)
+
+
+@pytest.mark.parametrize("override", ["class", "instance", "rebound"])
+def test_failure_handler_conflict(trainer, override):
+    def monitor(*args, **kwargs):
+        pytest.fail("The trial called an existing monitor")
+
+    target = type(trainer) if override == "class" else trainer
+    handler = trainer._record_failed_batch if override == "rebound" else monitor
+    with patch.object(target, "_record_failed_batch", handler):
+        with (
+            pytest.raises(RuntimeError, match="_record_failed_batch") as exc,
+            checkpoint_trial(trainer, Policy(), expected_batches=1),
+        ):
+            pytest.fail("Conflicting monitor accepted")
+        message = str(exc.value)
+        if override == "class":
+            assert "class" in message and "clean process" in message
+        else:
+            assert "instance" in message and "dedicated trainer" in message
+        assert vars(target)["_record_failed_batch"] is handler
+        assert "_backward_one" not in vars(trainer)
+        assert "_flashgliner_checkpoint_trial" not in vars(trainer)
+        assert "_flashgliner_checkpoint_trial" not in vars(trainer.model.encoder)
 
 
 def test_interrupted_installation(trainer, monkeypatch):
@@ -217,16 +277,79 @@ def test_strict_determinism_after_construction(trainer, warn_only):
         ("num_workers", 1),
         ("use_lora", True),
         ("bf16", True),
-        ("gradient_checkpointing", False),
     ],
 )
 def test_unsupported_config(trainer, option, value):
     setattr(trainer.config, option, value)
     with (
-        pytest.raises(RuntimeError, match="configuration"),
+        pytest.raises(RuntimeError, match=f"configuration.*{option}"),
         checkpoint_trial(trainer, Policy(), expected_batches=1),
     ):
         pytest.fail("Unsupported configuration accepted")
+
+
+def test_report_multiple_conflicts_without_debug_values(trainer):
+    trainer.config.num_workers = 2
+    trainer.config.debug_global_steps = [911777]
+    with pytest.raises(RuntimeError, match=r"num_workers=0.*debug_global_steps") as exc:
+        with checkpoint_trial(trainer, Policy(), expected_batches=1):
+            pytest.fail("Unsupported configuration accepted")
+    assert "911777" not in str(exc.value)
+
+
+def test_disabled_checkpointing_reports_trainer_option(trainer):
+    trainer.config.gradient_checkpointing = False
+    with (
+        pytest.raises(RuntimeError, match="gradient_checkpointing=True"),
+        checkpoint_trial(trainer, Policy(), expected_batches=1),
+    ):
+        pytest.fail("Disabled checkpointing accepted")
+
+
+def test_training_only_model_reports_public_constructor(tmp_path):
+    with patch.object(
+        gliner2.AutoExtractor, "from_config", side_effect=BoundaryExtractorModel
+    ):
+        trainer = make_trainer(tmp_path)
+    assert type(trainer.model) is BoundaryExtractorModel
+    with (
+        pytest.raises(
+            TypeError, match=r"BoundaryExtractor.*got BoundaryExtractorModel"
+        ) as exc,
+        checkpoint_trial(trainer, Policy(), expected_batches=1),
+    ):
+        pytest.fail("Training-only model accepted")
+    assert "AutoExtractor.from_config" in str(exc.value)
+    assert "AutoExtractor.from_pretrained" in str(exc.value)
+    assert "_backward_one" not in vars(trainer)
+    assert "_record_failed_batch" not in vars(trainer)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ("pool", "candidate_pool.*per_query.*shared"),
+        ("encoder", "ModernBertModel.*Identity"),
+        ("attention", "sdpa.*eager"),
+        ("checkpointing", "gradient checkpointing"),
+    ],
+)
+def test_model_requirement_errors(trainer, change, message):
+    model = trainer.model
+    if change == "pool":
+        head = model.boundary_head
+        head.settings = replace(head.settings, candidate_pool="shared")
+    elif change == "encoder":
+        model.encoder = torch.nn.Identity()
+    elif change == "attention":
+        model.encoder.config._attn_implementation = "eager"
+    else:
+        model.encoder.gradient_checkpointing_disable()
+    with (
+        pytest.raises(TypeError, match=message),
+        checkpoint_trial(trainer, Policy(), expected_batches=1),
+    ):
+        pytest.fail("Unsupported model accepted")
 
 
 @pytest.mark.parametrize(
@@ -296,7 +419,7 @@ def test_attention_metadata(trainer, monkeypatch):
     from flashgliner.checkpointing.trainer import _check_attention
 
     encoder = trainer.model.encoder
-    with pytest.raises(RuntimeError, match="FlashAttention"):
+    with pytest.raises(RuntimeError, match=r"FlashAttention 2.*sdpa"):
         _check_attention(encoder, True)
     monkeypatch.setattr(encoder.config, "_attn_implementation", "flash_attention_2")
     with pytest.raises(RuntimeError, match="310M"):
@@ -312,10 +435,6 @@ def test_attention_metadata(trainer, monkeypatch):
 
 @pytest.mark.parametrize("fault", ["none", "nonfinite", "missing", "relaxed"])
 def test_uninstrumented_path_on_cpu(trainer, fault):
-    from contextlib import nullcontext
-
-    from flashgliner.checkpointing.trainer import _trial
-
     from . import test_training as ref
 
     batches = [make_batch(trainer, i) for i in range(3)]
@@ -332,7 +451,10 @@ def test_uninstrumented_path_on_cpu(trainer, fault):
     original_hooks = dict(layers[0].mlp.Wi.weight._backward_hooks or {})
 
     def inspect(model, args):
-        assert all(not layer._forward_pre_hooks for layer in layers)
+        assert all(
+            not layer._forward_pre_hooks and not layer._forward_hooks
+            for layer in layers
+        )
         assert (layers[0].mlp.Wi.weight._backward_hooks or {}) == original_hooks
         modes.append(
             tuple(i for i, layer in enumerate(layers) if layer.gradient_checkpointing)

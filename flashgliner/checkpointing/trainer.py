@@ -25,9 +25,17 @@ from flashgliner.harness import _temporary_attribute
 
 from .policy import ROWS, Decision, Policy, measure
 
+__all__ = ["checkpoint_trial", "cuda_checkpoint_trial"]
+
 _GC14 = (0, 2, 4, 6, 8, 9, 11, 13, 15, 16, 18, 20, 22, 24)
 _MODES = {0: (), 14: _GC14, 25: tuple(range(25))}
 _OWNER = "_flashgliner_checkpoint_trial"
+_TRAINER_METHODS = (
+    "train",
+    "_backward_one",
+    "_record_failed_batch",
+    "_flush_delayed_counters",
+)
 
 
 @dataclass
@@ -38,16 +46,27 @@ class Counts:
     switches: int = 0
 
 
+def _method_conflict(name: str, *, on_class: bool) -> RuntimeError:
+    scope = "a class" if on_class else "an instance"
+    message = f"Found {scope} override of GLiNER2Trainer.{name}."
+    if name == "_record_failed_batch":
+        remedy = (
+            "Start a clean process without the class override."
+            if on_class
+            else "Use a dedicated trainer without this instance override."
+        )
+        message += (
+            f" {remedy} The trial re-raises batch failures. Catch exceptions "
+            "outside the trial and restore your guard before normal training resumes."
+        )
+    return RuntimeError(message)
+
+
 def _check_methods():
-    for name in (
-        "train",
-        "_backward_one",
-        "_record_failed_batch",
-        "_flush_delayed_counters",
-    ):
+    for name in _TRAINER_METHODS:
         method = vars(upstream.GLiNER2Trainer).get(name)
         if not _is_upstream(method, upstream, f"ExtractorTrainer.{name}"):
-            raise RuntimeError(f"Custom Trainer method: {name}")
+            raise _method_conflict(name, on_class=True)
     # In both pinned Transformers versions the model forward has exactly two wrappers.
     forward = ModernBertModel.forward
     for origin in ("transformers.utils.generic", "transformers.utils.output_capturing"):
@@ -87,7 +106,7 @@ def _cuda_environment():
 def _check_attention(encoder, deterministic):
     backend = encoder.config._attn_implementation
     if backend not in ("flash_attention_2", "kernels-community/flash-attn2"):
-        raise RuntimeError("Expected FlashAttention 2")
+        raise RuntimeError(f"Expected FlashAttention 2 for CUDA, got {backend!r}.")
     if encoder.config.hidden_size != 768 or encoder.config.num_hidden_layers != 25:
         raise RuntimeError("Expected the 310M ModernBERT configuration")
     for i, layer in enumerate(encoder.layers):
@@ -102,43 +121,82 @@ def _check_attention(encoder, deterministic):
 
 def _check_config(trainer, cuda):
     cfg = trainer.config
-    if (
-        trainer.device.type != ("cuda" if cuda else "cpu")
-        or trainer.is_distributed
-        or cfg.use_lora
-        or cfg.fp16
-        or cfg.bf16 is not cuda
-        or cfg.compile_model
-        or cfg.batch_size != ROWS
-        or cfg.gradient_accumulation_steps != 1
-        or cfg.num_workers != 0
-        or cfg.debug_global_steps
-        or cfg.skip_step_errors
-        or not cfg.strict_training
-        or cfg.ignore_nonfinite_losses
-        or not cfg.gradient_checkpointing
-        or type(cfg.deterministic) is not bool
-        or (not cuda and not cfg.deterministic)
-    ):
-        raise RuntimeError("Unsupported checkpoint trial configuration")
+    if cfg.on_capacity_exceeded != "raise":
+        raise RuntimeError(
+            "Set on_capacity_exceeded='raise' to stop on target capacity overflow."
+        )
+    if not cfg.gradient_checkpointing:
+        raise RuntimeError(
+            "Set gradient_checkpointing=True in the trainer configuration "
+            "before creating the trainer."
+        )
+    # Report all incompatible options together. Only include expected settings,
+    # never the contents of a user configuration or its debug records.
+    device = "cuda" if cuda else "cpu"
+    conflicts = []
+    if trainer.device.type != device or trainer.is_distributed:
+        conflicts.append(f"one {device} device without distributed training")
+    if cfg.fp16 or cfg.bf16 is not cuda:
+        conflicts.append(f"fp16=False and bf16={cuda}")
+    if cfg.batch_size != ROWS or cfg.gradient_accumulation_steps != 1:
+        conflicts.append(f"batch_size={ROWS} and gradient_accumulation_steps=1")
+    if cfg.num_workers != 0:
+        conflicts.append("num_workers=0")
+    if cfg.compile_model or cfg.use_lora:
+        conflicts.append("compile_model=False and use_lora=False")
+    if cfg.debug_global_steps:
+        conflicts.append("empty debug_global_steps")
+    if cfg.skip_step_errors or not cfg.strict_training or cfg.ignore_nonfinite_losses:
+        conflicts.append(
+            "strict_training=True, skip_step_errors=False and ignore_nonfinite_losses=False"
+        )
+    if type(cfg.deterministic) is not bool or (not cuda and not cfg.deterministic):
+        conflicts.append("boolean deterministic" if cuda else "deterministic=True")
+    if conflicts:
+        raise RuntimeError(
+            "Unsupported checkpoint trial configuration. Expected "
+            + ", ".join(conflicts)
+            + "."
+        )
     model = trainer.model
-    if (
-        type(model) is not BoundaryExtractor
-        or model.boundary_head.settings.candidate_pool != "per_query"
-        or type(model.encoder) is not ModernBertModel
-        or (not cuda and model.encoder.config._attn_implementation != "sdpa")
-        or model.encoder.gradient_checkpointing is not True
-    ):
-        raise TypeError("Expected a per_query boundary model with ModernBERT")
+    if type(model) is not BoundaryExtractor:
+        raise TypeError(
+            f"Expected the upstream BoundaryExtractor, got {type(model).__name__}. "
+            "Build a boundary model with AutoExtractor.from_config or "
+            "AutoExtractor.from_pretrained before creating the trainer."
+        )
+    pool = model.boundary_head.settings.candidate_pool
+    if pool != "per_query":
+        raise TypeError(
+            f"Expected candidate_pool='per_query', got {pool!r}. "
+            "Use a compatible checkpoint and keep its original pool."
+        )
+    encoder = model.encoder
+    if type(encoder) is not ModernBertModel:
+        raise TypeError(f"Expected ModernBertModel, got {type(encoder).__name__}.")
+    if not cuda and encoder.config._attn_implementation != "sdpa":
+        raise TypeError(
+            "CPU trials require attn_implementation='sdpa', "
+            f"got {encoder.config._attn_implementation!r}."
+        )
+    if encoder.gradient_checkpointing is not True:
+        raise TypeError(
+            "Enable non-reentrant gradient checkpointing on all 25 encoder "
+            "layers before starting the trial."
+        )
 
 
 def _check_target(trainer, *, cuda=False):
+    expected_transformers = "5.22.1" if cuda else "5.20.2"
     if (
         gliner2.__version__ != "2.2.2"
-        or transformers.__version__ != ("5.22.1" if cuda else "5.20.2")
+        or transformers.__version__ != expected_transformers
         or torch.__version__.split("+")[0] != "2.14.1"
     ):
-        raise RuntimeError("Unsupported library version for checkpoint trial")
+        raise RuntimeError(
+            "Unsupported library version for checkpoint trial. Expected "
+            f"gliner2==2.2.2, torch==2.14.1 and transformers=={expected_transformers}."
+        )
     if type(trainer) is not upstream.GLiNER2Trainer:
         raise TypeError("Expected an unmodified GLiNER2Trainer")
     _check_methods()
@@ -346,14 +404,9 @@ def _trial(trainer, policy, expected_batches, fixed14, *, cuda, verify):
         return loss
 
     with _claim(trainer, owner), _claim(encoder, owner), ExitStack() as stack:
-        for name in (
-            "train",
-            "_backward_one",
-            "_record_failed_batch",
-            "_flush_delayed_counters",
-        ):
+        for name in _TRAINER_METHODS:
             if name in vars(trainer):
-                raise RuntimeError(f"Custom Trainer method: {name}")
+                raise _method_conflict(name, on_class=False)
         stack.enter_context(
             _temporary_attribute(trainer, "_record_failed_batch", _abort)
         )
