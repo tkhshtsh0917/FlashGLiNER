@@ -1,7 +1,7 @@
 # Verify selective checkpointing
 
-!!! warning "Development build only"
-    Start with the [development checkout](../install.md#development-checkout).
+!!! warning "Experimental in 0.2.0rc1"
+    Start with the [release candidate](../install.md#release-candidate).
     The trial requires GLiNER2 2.2.2 and PyTorch 2.14.1. No memory limits
     ship with the package. Qualification on the target 40 GB device is pending.
     Installing the package leaves training unchanged.
@@ -325,8 +325,8 @@ can occur after weights have changed.
 
 ## Run the offline checks
 
-Follow the [CPU setup](../install.md#development-checkout) in a development
-checkout or extracted development sdist. After installing dependencies,
+Follow the [CPU setup](../install.md#development-checkout) in the 0.2.0rc1
+checkout or extracted source distribution. After installing dependencies,
 keep the following settings in the shell where you run the tests and examples.
 
 ```sh
@@ -376,14 +376,14 @@ paths below with the exact files. The script accepts identical inputs.
 
 ```sh
 base=/path/to/baseline/flashgliner-0.1.0-py3-none-any.whl
-trial=/path/to/candidate/flashgliner-0.2.0.dev1-py3-none-any.whl
+trial=/path/to/candidate/flashgliner-0.2.0rc1-py3-none-any.whl
 shasum -a 256 "$base" "$trial"
 python scripts/compare_wheels.py "$base" "$trial"
 ```
 
 ## Prepare a CUDA trial
 
-Use the [CUDA development setup](../install.md#development-checkout)
+Use the [CUDA trial setup](../install.md#development-checkout)
 with PyTorch 2.14.1+cu130, Transformers 5.22.1,
 kernels 0.17.3 and one visible A100 SXM4. The target is the 40 GB device.
 Measurements on an 80 GB card cannot qualify a 40 GB memory budget.

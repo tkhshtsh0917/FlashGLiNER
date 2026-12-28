@@ -43,11 +43,17 @@ target capacity overflow. They cannot establish GPU memory capacity or speed.
    establish determinism. Check the consumed inputs and targets, proposals,
    loss terms, gradients, updated weights, optimizer, scheduler and random
    state. Compare again after switching modes, exiting and restarting.
+   GLiNER2 2.2.2 can replace a nonfinite loss with zero. In manual loops,
+   check the original loss and record the nonfinite count before resetting
+   counters in every arm, including the baseline.
 3. **Timing.** Use fresh processes with the same training settings in every
    arm. Alternate the order of the arms while preserving input order within
    each arm. Exclude warmup and synchronize the GPU at both timing boundaries.
-   Report update time separately from a run that includes input preparation,
-   evaluation and saving.
+   Collate the same source rows afresh in each arm when auditing missing
+   entities. Include collation in each timed block and report the timing
+   boundaries. Measure a separate run that includes startup, evaluation,
+   extraction and saving. Count one-time setup only once when estimating
+   the duration of a longer run.
 
 Compare adaptive selection with both full checkpointing and a fixed
 14-layer control if that control fits. Keep the Record patch, model,

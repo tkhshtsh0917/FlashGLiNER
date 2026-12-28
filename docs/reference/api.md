@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Extract relations and Records | [`inference_harness`](#inference_harness) | One model, inside a context |
 | Train with Records | [`fast_records`](#fast_records) | All Record heads in one process |
-| Inspect a batch or test selective recomputation | [Checkpointing trial](#checkpointing-trial) | One decision or one dedicated trainer, development builds only |
+| Inspect a batch or test selective recomputation | [Checkpointing trial](#checkpointing-trial) | One decision or one dedicated trainer in 0.2.0rc1 |
 
 ## inference_harness
 
@@ -56,7 +56,7 @@ See [training](../guides/training.md) for the recommended lifetime and notebook 
 ## Checkpointing trial
 
 !!! warning "Experimental API"
-    Use a [development checkout](../install.md#development-checkout).
+    Use the [0.2.0rc1 release candidate](../install.md#release-candidate).
     The v0.1.0 wheel has no `flashgliner.checkpointing` module.
     These names and signatures describe the current experiment and may change.
 

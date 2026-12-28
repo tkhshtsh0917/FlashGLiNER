@@ -18,10 +18,11 @@ checkpoint, tokenizer, schema and attention backend.
 Entity-only requests do not use these optimizations. Keep the checkpoint's
 candidate pool. Changing it can change predictions.
 
-**Development builds only.** You can also [test selective activation
+**Release candidate 0.2.0rc1.** To try [adaptive activation
 checkpointing](docs/guides/checkpointing.md) with a 25-layer ModernBERT
-encoder and GLiNER2 2.2.2. Start with the [development checkout](docs/install.md#development-checkout).
-The stable v0.1.0 packages below cover Record training and extraction.
+encoder and GLiNER2 2.2.2, follow the [candidate setup](docs/install.md#release-candidate).
+You opt in for one trainer and supply the batch limits. The stable v0.1.0
+packages below cover Record training and extraction.
 
 ## Install v0.1.0
 

@@ -39,7 +39,7 @@ See [verification](../reference/verification.md) for the coverage of the CPU sui
 
 ## Development checks
 
-The [checkpointing trial](checkpointing.md) is a separate experiment. Applying the Record patch alone leaves the encoder checkpoint settings unchanged.
+The [0.2.0rc1 checkpointing trial](checkpointing.md) is opt-in. Applying the Record patch alone leaves the encoder checkpoint settings unchanged.
 
 Before starting a trial, [check the model and trainer](checkpointing.md#choose-the-model-and-trainer).
 If your application overrides `_record_failed_batch`, see

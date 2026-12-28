@@ -2,8 +2,8 @@
 
 FlashGLiNER requires Python 3.11 or newer. The examples use Python 3.12. The base package requests `gliner2[local]` and works without extra CUDA extensions.
 
-The release commands install v0.1.0. For selective activation checkpointing,
-skip to [Development checkout](#development-checkout).
+The GitHub release commands install stable v0.1.0. For adaptive activation
+checkpointing, use the [release candidate](#release-candidate).
 
 ## Choose your environment
 
@@ -68,12 +68,32 @@ On macOS, start with the base package or `.[train]`. The `flashdeberta` extra de
 
 The `fa2` extra requests `transformers[kernels]` and Hugging Face `kernels`. It does not build or install `flash-attn`. The first use can download executable code from the Hub. For offline runs, [test the cached kernel in a separate process](guides/compatibility.md#check-offline-execution). We observed an eager fallback on one of the two tested stacks. Some Transformers versions already depend on `kernels`, so its presence alone does not tell you which backend ran.
 
+## Release candidate
+
+Use a fresh Python 3.11 or 3.12 environment for each target. Checkpointing
+trials require specific versions of GLiNER2, PyTorch and Transformers.
+Keep v0.1.0 in a separate environment for comparisons.
+
+If you have the local **0.2.0rc1** wheel, verify its SHA-256 against the
+build manifest. For CPU verification, install the CPU build of PyTorch
+2.14.1 first, then run these commands in the directory containing the wheel.
+
+```sh
+python -m pip install "./flashgliner-0.2.0rc1-py3-none-any.whl[train]" "gliner2==2.2.2" "torch==2.14.1" "transformers==5.20.2"
+python -m pip check
+python -c 'from importlib.metadata import version; print(version("flashgliner"))'
+```
+
+Expect `0.2.0rc1`. The [offline tests](guides/checkpointing.md#run-the-offline-checks)
+require the matching source distribution or checkout. For a CUDA trial,
+follow the separate setup below and replace `.[train,fa2]` in the preview
+command with `./flashgliner-0.2.0rc1-py3-none-any.whl[train,fa2]` when
+installing from the wheel directory.
+
 ## Development checkout
 
-Use this section only if your checkout contains
-`flashgliner/checkpointing/trainer.py`. Start a fresh Python 3.11 or 3.12
-environment for each target. Run the commands from the directory containing
-`pyproject.toml`. The trial checks narrower versions than the package requires.
+For a source install, use the 0.2.0rc1 checkout or extracted source
+distribution. Run the commands from the directory containing `pyproject.toml`.
 
 **CPU verification.** Install the CPU build of PyTorch 2.14.1 for your
 platform first. Hide CUDA devices before starting Python, including when
