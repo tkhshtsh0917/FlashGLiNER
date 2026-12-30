@@ -1,4 +1,4 @@
-"""Check AUTO against synthetic CPU masks, including the observed V4 limits."""
+"""Check AUTO against synthetic CPU masks, including qualified shape boundaries."""
 
 from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
@@ -8,9 +8,10 @@ import torch
 
 from flashgliner.checkpointing import Limits, Policy, measure
 
-# Test inputs only. The measured bounds came from one training environment.
-SMALL = Limits(21_792, 8_911, 485, 3_331)
-LARGE = Limits(47_424, 33_276, 1_082, 26_571)
+# Arbitrary shapes for exercising all four inclusive boundaries.
+SMALL = Limits(32 * 32, 480, 16, 192)
+LARGE = Limits(32 * 96, 1800, 48, 896)
+MEDIUM = Limits(32 * 64, 960, 32, 384)
 AUTO = Policy(gc0=(SMALL,), gc14=(LARGE,))
 
 
@@ -45,9 +46,9 @@ def test_inclusive_limits(limit, inside, outside, axis, unit):
 def test_remeasure_after_augmentation():
     inputs = batch()
     assert AUTO.for_batch(inputs).layers == 0
-    inputs.attention_mask = batch(Limits(30_272, 14_112, 485, 3_331)).attention_mask
+    inputs.attention_mask = batch(MEDIUM).attention_mask
     assert AUTO.for_batch(inputs).layers == 14
-    inputs.attention_mask = batch(replace(LARGE, slots=32 * 1500)).attention_mask
+    inputs.attention_mask = batch(replace(LARGE, slots=LARGE.slots + 32)).attention_mask
     assert AUTO.for_batch(inputs).layers == 25
 
 
@@ -64,7 +65,7 @@ def test_independent_ranges_and_no_builtin_thresholds():
     assert Policy().decide(SMALL).layers == 25
     assert Policy(gc14=(LARGE,)).decide(SMALL).layers == 14
     assert Policy(gc0=(SMALL,)).decide(LARGE).layers == 25
-    assert AUTO.decide(Limits(30_272, 14_112, 827, 9_637)).layers == 14
+    assert AUTO.decide(MEDIUM).layers == 14
     with pytest.raises(FrozenInstanceError):
         AUTO.gc0 = ()
     with pytest.raises(FrozenInstanceError):
@@ -130,7 +131,8 @@ def test_fallback_reasons_distinguish_usage_from_coverage():
     inputs = batch()
     assert Policy().for_batch(inputs).reason == "unconfigured"
     assert (
-        AUTO.for_batch(batch(replace(LARGE, slots=48_000))).reason == "outside_limits"
+        AUTO.for_batch(batch(replace(LARGE, slots=LARGE.slots + 32))).reason
+        == "outside_limits"
     )
     inputs.attention_mask = inputs.attention_mask.to("meta")
     assert AUTO.for_batch(inputs).reason == "non_cpu_mask"

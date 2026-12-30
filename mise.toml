@@ -22,4 +22,5 @@ run = "uv run --no-project --python 3.12 python scripts/build_dist.py"
 
 [tasks.test]
 description = "Test the source in the active Python environment"
+env = { CUDA_VISIBLE_DEVICES = "", PYTEST_ADDOPTS = "", TOKENIZERS_PARALLELISM = "false", OMP_NUM_THREADS = "1" }
 run = "python -m pytest -q tests"

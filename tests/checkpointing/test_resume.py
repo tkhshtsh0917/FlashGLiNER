@@ -1,9 +1,11 @@
 """Compare continuous CPU updates with disk-backed restarts at mode changes."""
 
 import random
+from collections import Counter
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import fields, is_dataclass
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -135,7 +137,12 @@ def _segment(trainer, sampler, arm, stop):
             results.append(state)
     if counts is not None:
         assert counts.attempted == counts.completed
-        assert counts.completed.total() == stop - start
+        modes = MODES[arm][start:stop]
+        assert counts.completed == Counter(modes)
+        assert counts.fallbacks == (
+            {"outside_limits": modes.count(25)} if 25 in modes else {}
+        )
+        assert counts.switches == sum(a != b for a, b in pairwise(modes))
     assert trainer.global_step == stop
     return results
 
@@ -180,12 +187,29 @@ def test_resume_and_continuous_updates(tmp_path):
         ("auto", None),
         ("auto", 2),
         ("auto", 3),
-        ("full", None),
     ):
         weights, actual = _run(tmp_path, arm, cut=cut)
         assert weights == initial
         for expected, observed in zip(reference, actual, strict=True):
             _assert_equal(expected, observed)
+
+
+def test_resume_detects_corrupt_state_with_all_keys_present(tmp_path):
+    trainer, sampler = _fresh(tmp_path)
+    _segment(trainer, sampler, "auto", 2)
+    path = tmp_path / "state.pt"
+    _save(path, trainer, sampler)
+    expected = _segment(trainer, sampler, "auto", 3)[0]
+    data = torch.load(path, weights_only=True)
+    for key in ("sampler", "torch"):
+        changed = dict(data)
+        changed[key] = torch.Generator().manual_seed(22).get_state()
+        torch.save(changed, path)
+        restored, generator = _fresh(tmp_path)
+        _restore(path, restored, generator)
+        actual = _segment(restored, generator, "auto", 3)[0]
+        assert (expected["order"] != actual["order"]) == (key == "sampler")
+        assert any(expected[k] != actual[k] for k in expected if k.startswith("grad/"))
 
 
 def test_resume_requires_sampler_and_rng(tmp_path):

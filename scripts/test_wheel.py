@@ -6,8 +6,31 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 from build_dist import ROOT, STEM, TESTS, check_sdist, check_wheel
+
+
+def check_results(work, version):
+    collected = int((work / "collected.txt").read_text())
+    report = ElementTree.parse(work / "results.xml")
+    cases = report.findall(".//testcase")
+    if not collected or len(cases) != collected:
+        raise SystemExit(f"Ran {len(cases)} of {collected} collected tests")
+    if any(
+        report.find(f".//{tag}") is not None for tag in ("skipped", "error", "failure")
+    ):
+        raise SystemExit("Unexpected skipped or failed tests")
+    expected = {
+        Path(name).with_suffix("").as_posix().replace("/", ".")
+        for name in TESTS
+        if Path(name).name.startswith("test_")
+        and (version == "2.2.2" or "/checkpointing/" not in name)
+    }
+    actual = {case.attrib["classname"] for case in cases}
+    if actual != expected:
+        raise SystemExit(f"Unexpected test modules: {actual ^ expected}")
+    print(f"Verified {collected} tests in {len(actual)} modules for GLiNER2 {version}")
 
 
 def main():
@@ -23,10 +46,13 @@ def main():
             for name in TESTS:
                 (work / name).write_bytes(archive.extractfile(f"{STEM}/{name}").read())
         env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")},
             "HF_HUB_OFFLINE": "1",
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            "OMP_NUM_THREADS": "2",
+            "CUDA_VISIBLE_DEVICES": "",
+            "TOKENIZERS_PARALLELISM": "false",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
         }
         subprocess.run(
             [
@@ -57,6 +83,15 @@ print(actual, gliner2.__version__)
             env=env,
             check=True,
         )
+        # Count the suite before selection. A successful subset is insufficient.
+        (work / "pytest.ini").write_text("[pytest]\n")
+        (work / "conftest.py").write_text(
+            "from pathlib import Path\n"
+            "def pytest_deselected(items):\n"
+            "    raise RuntimeError('Wheel checks require all tests')\n"
+            "def pytest_collection_finish(session):\n"
+            "    Path('collected.txt').write_text(str(len(session.items)))\n"
+        )
         subprocess.run(
             [
                 sys.executable,
@@ -67,6 +102,7 @@ print(actual, gliner2.__version__)
                 "-q",
                 "-W",
                 "error",
+                "--confcutdir=.",
                 "--junitxml=results.xml",
                 "tests",
             ],
@@ -74,11 +110,7 @@ print(actual, gliner2.__version__)
             env=env,
             check=True,
         )
-        report = (work / "results.xml").read_text()
-        if version == "2.2.2" and "test_resume" not in report:
-            raise SystemExit("Checkpointing verification did not run")
-        if "<skipped" in report:
-            raise SystemExit("Unexpected skipped tests")
+        check_results(work, version)
 
 
 if __name__ == "__main__":
