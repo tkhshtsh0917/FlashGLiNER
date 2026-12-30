@@ -45,7 +45,8 @@ target capacity overflow. They cannot establish GPU memory capacity or speed.
    state. Compare again after switching modes, exiting and restarting.
    GLiNER2 2.2.2 can replace a nonfinite loss with zero. In manual loops,
    check the original loss and record the nonfinite count before resetting
-   counters in every arm, including the baseline.
+   counters in every arm, including the baseline. Check finiteness before
+   comparing bytes. Two identical NaNs do not establish a valid update.
 3. **Timing.** Use fresh processes with the same training settings in every
    arm. Alternate the order of the arms while preserving input order within
    each arm. Exclude warmup and synchronize the GPU at both timing boundaries.
@@ -61,6 +62,59 @@ attention backend, precision and allocator identical. Record the exact
 versions, hardware, batch mix, mode counts and limits with the result.
 The [trial counters](api.md#run-a-trial) cannot verify sample order or
 prove that optimizer updates succeeded.
+
+Before timing, check the [training path](../guides/checkpointing.md#use-the-guarded-training-path)
+on the same setup with verification enabled. After evaluation, call
+`trainer.model.train()` before the next manual training step. Verification
+checks replay counts for each layer. Timing records the mode selected for
+each backward pass without observing those replays.
+
+Verify the targets independently of the speed comparison. Two runs can
+agree on the same incorrect labels. With augmentation disabled, compare
+the ordered relation endpoints, positive classification choices and Record
+field types with the original annotations in both training and evaluation.
+Then restore the training settings and compare the augmented targets across
+runs. See [target checks](../guides/checkpointing.md#preserve-record-and-relation-targets).
+
+Outside the timed interval, check the effective optimizer groups at startup
+and after loading state. A restored group can override the configured
+learning rate, weight decay or Adam epsilon. Require finite nonnegative
+rates and decay, and a finite positive epsilon. Check model weights and
+optimizer state for nonfinite values at entry and after the final update
+in every arm. A finite clipping norm cannot rule out a bad final update.
+
+### Verify auxiliary loss handling on CUDA
+
+CPU tests inject exceptions and exercise real Record capacity limits. Run
+the following checks separately on an A100 with FA2 and BF16 before
+drawing conclusions about device behavior.
+
+First check the loaded model's `enable_records` and `enable_relations`.
+Older configurations can disable both heads. For a comparison of both
+tasks, run a positive example for each and confirm that its loss and
+gradient reach the intended head. A successful update with other tasks
+cannot establish that coverage.
+
+1. With `verify=True`, mix natural, latent and anchorless groups with
+   relations. Switch through 0, 14 and 25 layers. Compare all loss terms,
+   gradients, updated weights, optimizer and random state byte for byte
+   with a deterministic full-checkpoint baseline.
+2. In a disposable process, constrain the CUDA allocator with
+   `torch.cuda.set_per_process_memory_fraction`. Confirm that a real OOM
+   originates inside the auxiliary head on the first batch. Require zero
+   updates, no `failed_batches*.jsonl`, restored methods and hooks, and
+   release of live allocations after cleanup. Measure reserved memory separately.
+3. Exceed the anchorless slot count and supply more latent gold instances
+   than surviving candidates. Require `TargetCapacityError` and zero
+   updates in both cases. Include passing controls at the limits.
+4. Alternate timing blocks against the previous build with identical modes
+   and inputs. Profile a separate run to check for added synchronizations
+   inside the loop. Outside the timing comparison, inject a nonfinite
+   classification loss, boundary component and weighted total separately.
+   Require immediate rejection during verification, including supervised
+   evaluation. With `verify=False`, require rejection at context exit for
+   each training fault and for a nonfinite clipping norm followed by a
+   finite update.
 
 ## Japanese ModernBERT reference measurements
 
@@ -183,11 +237,28 @@ With uv available, run the following in a checkout. The build script stages an e
 
 ```bash
 python scripts/build_dist.py
-python -m pip install --force-reinstall --no-deps dist/*.whl
+python -m pip install --force-reinstall --no-deps dist/flashgliner-0.2.0rc1-py3-none-any.whl
 python scripts/test_wheel.py "$version"
 ```
 
-Use this sequence in the test environment above. The wheel check runs from a temporary directory, checks the module's install path and runs the tests shipped in the source archive. Any skip fails this check.
+Use this sequence in the test environment above. The wheel check runs from a temporary directory, checks the module's install path and runs the tests shipped in the source archive. The runner hides GPUs, ignores inherited pytest settings and verifies
+the test modules and counts for the selected GLiNER2 version. Skips and
+deselections fail the check.
+
+## Compare two wheels
+
+To compare two trusted wheels from the checkout, run this command in the
+same pinned CPU environment. Build in a clean checkout. The build replaces
+same-named artifacts in `dist/`. Keep the two files in separate directories
+and verify their paths and SHA-256 digests before comparing them. Replace the
+paths below with the exact files. The script accepts identical inputs.
+
+```sh
+base=/path/to/baseline/flashgliner-0.1.0-py3-none-any.whl
+trial=/path/to/candidate/flashgliner-0.2.0rc1-py3-none-any.whl
+shasum -a 256 "$base" "$trial"
+python scripts/compare_wheels.py "$base" "$trial"
+```
 
 ## Check optional dependencies
 

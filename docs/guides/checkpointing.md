@@ -20,6 +20,7 @@ cannot remove any more recomputation.
 | Check the selection logic without a model | [Try three synthetic batch shapes](#choose-a-mode) |
 | Exercise a trainer without a GPU or model download | [Run the offline checks](#run-the-offline-checks) |
 | Test your own local weights | [Create a fresh model and trainer](#choose-the-model-and-trainer) |
+| Integrate a trial into an existing training loop | [Check the call path and training mode](#use-the-guarded-training-path) |
 | Evaluate a CUDA configuration | [Prepare a CUDA trial](#prepare-a-cuda-trial) and [compare the runs](../reference/verification.md#evaluate-a-checkpointing-change) |
 
 ## Choose a mode
@@ -50,7 +51,10 @@ Use `policy.for_batch(batch)` for the current batch. The policy tries zero
 layers first, then 14, and keeps all 25 otherwise. The default policy has
 no qualified ranges. Missing masks, device tensors, rows other than 32 and
 out-of-range shapes retain 25 layers with an explanation in `decision.reason`.
-This decision cannot repair an invalid batch or guarantee that it fits.
+This conservative return value applies to the standalone policy. Inside a
+trial, invalid inputs stop training before an attempt is counted. Use complete
+32-row training batches and plan for any discarded tail. The trial still
+accepts measurable batches outside the limits and uses all 25 layers.
 For details on each reason, see the [policy reference](../reference/api.md#inspect-a-batch).
 
 To inspect a decision without moving a batch to a GPU, run this example
@@ -159,6 +163,47 @@ The empty policy keeps all 25 layers checkpointed. Set
 For CUDA, follow the [FlashAttention 2 setup](compatibility.md#use-flashattention-2-with-modernbert)
 and [CUDA trial settings](#prepare-a-cuda-trial) instead.
 
+## Use the guarded training path
+
+**Call `trainer.train(...)` inside the trial. Catch exceptions outside it.**
+The context temporarily replaces methods on that trainer instance. A bound
+method or `functools.partial(trainer.train, ...)` saved before entry still
+calls the original method. For example, a final save can fail after every
+backward pass succeeded. If you catch that error inside a callback using
+the saved method, the trial can exit normally.
+
+For the one-update CPU example above, you can put the trial in a helper
+that receives a fresh trainer and 32 rows. If you use a callback, have it
+look up `train` on that trainer and run it synchronously inside the context.
+
+```python
+from flashgliner.checkpointing import Policy
+from flashgliner.checkpointing.trainer import checkpoint_trial
+
+
+def run_one_update(trainer, rows):
+    if len(rows) != 32:
+        raise ValueError("Expected exactly 32 training rows")
+    with checkpoint_trial(trainer, Policy(), expected_batches=1) as counts:
+        trainer.train(train_data=rows)
+    return counts
+```
+
+For a manual loop, call `trainer.model.train()` before training and again
+after every evaluation. This sets training mode recursively. Leave all
+layers in training mode through backward. Setting only the parent modules'
+`training` attributes can leave individual layers in evaluation mode.
+
+| What you need to know | How to check it |
+| --- | --- |
+| Which mode did the trial select? | Read `counts.completed` after successful exit. It counts completed backward passes by selected mode. |
+| Did the layers actually replay? | Use CPU verification or CUDA with `verify=True`. Each selected layer must run twice and each other layer once. Across 25 layers, expect 25, 39 or 50 entries for modes 0, 14 or 25. |
+| Did the optimizer update the expected weights? | Compare optimizer state and updated weights with a reference run. Count successful updates separately. |
+
+CUDA timing with `verify=False` skips the per-layer hooks. A layer left
+in evaluation mode can skip recomputation while the counters still show
+the selected mode. Discard timings from a mixed-mode run.
+
 ## Check what the trainer consumed
 
 Use the number of training micro-batches the trainer will actually run as
@@ -167,13 +212,18 @@ epoch, the GLiNER2 2.2.2 training loader drops the last row. Expect one
 micro-batch. Account for any step limit, warmup inside the trial and
 the starting position of a resumed run.
 
+- Pass lists, file paths or GLiNER2 datasets. Convert tuples and single-use
+  iterators to lists before entry. The trial rejects iterators before reading
+  any items, including for evaluation. Reject empty training lists in your
+  application. GLiNER2 2.2.2 can fall back to the trainer's existing dataset
+  when you pass `train_data=[]`.
 - Compare the sampler plan with the input and **target** order at model
   entry. GLiNER2 can shuffle a list in place. The trial isolates dictionary
   lists before dataset preparation. Give every comparison arm, including
   the upstream baseline, a fresh copy from the same untouched source.
   Record the original order before calling any trainer.
-- Keep `on_capacity_exceeded="raise"`. A capacity overflow always stops
-  the trial. Check both `trainer.config.max_len` and the model's `max_len`:
+- Keep `on_capacity_exceeded="raise"`. This protects the target builder. The
+  Record decoder has a separate capacity limit. Check both `trainer.config.max_len` and the model's `max_len`:
   the latter can apply when the first is unset. Actual cuts stop the trial
   unless you explicitly pass `allow_truncation=True`. A cut can turn a
   Record value beyond the retained text into an absent value.
@@ -203,6 +253,21 @@ the starting position of a resumed run.
   the gradient reached the first layer's output and input projection weight.
   A connected loss may legitimately produce zero gradients. Compare gradients
   and updated weights against a deterministic baseline.
+- Use finite positive values within the FP32 range for `adam_epsilon` and
+  `max_grad_norm`. GLiNER2 always clips gradients. A zero limit erases
+  the gradient signal. Both trial modes require the original trainer
+  `_optimizer_step` method and reject skipped updates.
+  Verification checks every available trainable gradient
+  before counting the backward pass. After the trainer's optimizer step,
+  it checks the trainable weights and reported norm. A failure at that
+  point can leave changed weights. Restore a known checkpoint before retrying.
+  A missing or nonfinite supervised evaluation loss also stops verification.
+  Check optimizer state, custom metrics and manual updates separately.
+  A manual call to `_optimizer_step()` with all gradients set to `None`
+  can advance the scheduler without updating any weights. Use the standard
+  training loop for update accounting.
+- Leave debug recording disabled. The trial blocks the trainer's debug
+  writer even if a callback changes `debug_global_steps` after entry.
 
 Read the [trial counters](../reference/api.md#run-a-trial) after the context
 exits successfully. Even matching counts leave these checks to the caller.
@@ -224,10 +289,50 @@ If you construct `InputExample` objects or datasets yourself, check the
 original records **before conversion**. The trial cannot recover constraints
 that were already lost.
 
+For raw JSON, explicitly set the Record mode and the natural anchor where
+applicable. Without metadata, training validation can infer a Record spec
+while evaluation produces none. The trial preserves this upstream behavior.
+Check both paths before interpreting the comparison.
+
 Use either `head` and `tail` or a set of custom role names for each
 relation. Mixing them can silently drop an endpoint during conversion.
 The trial checks for mixed roles before serializing `InputExample` objects,
-during raw validation and during supervised collation.
+during raw validation and during supervised collation. Within a row, all
+occurrences of the same relation must have the same set of roles.
+
+**Keep role order consistent.** The check compares sets of role names.
+With training validation enabled, GLiNER2 2.2.2 can normalize a raw
+`tail`, `head` pair to `head`, `tail` during training and preserve the
+original order during evaluation. Write `head` first and `tail` second.
+Compare ordered endpoint coordinates in the collated targets with the
+intended direction. Reversed pairs can have identical edge counts.
+
+Choose distinct classification task names. GLiNER2 2.2.2 takes the first task
+whose name is a prefix of the rendered prompt. A row listing `food` before
+`food_origin` can assign the first task's labels to both. The trial rejects
+this order during supervised collation. Place the longer task first or use
+names without a shared prefix.
+
+Check classification values against the exact choice strings before
+collation. With choices `["yes", "no"]`, an evaluation label of `"Yes"`
+can produce `[0, 0]`, just like an intentionally empty list. The trial
+can accept both. Compare the positive choices with the source annotation.
+
+For untruncated rows, the trial compares sampled relation endpoints and
+structured fields with their resolved positions during collation. An explicit
+value such as `ort` inside the word `North` can have no token span and
+stop the trial. Omitted optional fields and empty lists are allowed.
+This check excludes fields with mixed empty and explicit values, tasks
+removed by augmentation, prebuilt batches and intentionally truncated rows.
+The entity budget applies only to `entities` and cannot waive these failures.
+
+Check the meaning of the resolved spans separately. A match in the
+choice prefix can be valid for a selection field but incorrect for an
+ordinary text value. Check that omitted fields stay empty, that each
+relation has two intended endpoints and that self-pairs are allowed
+if they are the only possible match. Avoid special tokens such as
+`[SEP_TEXT]` in classification labels. Check that each task still has
+one label per choice after tokenization. The trial does not rewrite targets.
 
 ### Account for unaligned entities
 
@@ -290,6 +395,72 @@ inputs and targets match across runs. Keep collation inside the timed
 interval for every run when measuring trainer throughput. Report any
 measurements that exclude collation separately.
 
+## Check Record and relation losses
+
+GLiNER2 2.2.2 can drop an entire Record group or an auxiliary loss after
+an exception. It can also replace a nonfinite term with zero. A finite
+total loss and a matching update count can therefore hide lost supervision.
+
+Both trial contexts guard the dedicated model's training forward pass,
+including calls to `model(batch)`. A Record or relation
+`OutOfMemoryError`, `TargetCapacityError`, `RuntimeError`, `ValueError` or
+`IndexError` propagates before the affected update. Let the exception
+leave the context. On the [guarded training path](#use-the-guarded-training-path),
+a failed input check, model call, trainer backward, trainer optimizer
+update or `trainer.train()` call invalidates the whole trial.
+This includes errors after the last backward pass, such as a failed
+checkpoint save. Even if you catch an error inside the block, further
+guarded calls and normal exit from the trial will fail. Partial
+gradients may remain. Discard the failed run and its saved state.
+Calling the optimizer directly bypasses the trainer's update guard.
+
+For manual training, always collate with `build_targets=True`, including
+classification-only batches and queries with no matches. Inference
+collation can replace classification labels with zeros and lose Record
+and relation targets. The trial rejects training batches with no target
+object. Keep `return_candidates=True` for active Record or relation tasks.
+Classification-only and entity-only training do not require candidates.
+
+Call `model(batch)` or `model(batch=batch)` so PyTorch runs the verification
+hooks on supervised evaluation. The combined evaluation loss check requires
+`batch.targets`. For prediction without targets, GLiNER2 can still compute
+classification loss against all-zero labels. Exclude that value from
+supervised metrics.
+
+Use read-only observers. A hook must not call the same model again, even
+with the same batch or under `torch.no_grad()`. The trial rejects nested
+`model(...)` calls. Calling `model.forward(...)` directly from a hook
+can bypass this protection and run the encoder again. A trainer backward
+pass must use its original batch exactly once. Hooks that alter outputs
+or gradients can invalidate a comparison.
+
+For an anchorless group, compare the number of gold instances with the
+decoder's learned instance slots (`record_instance_queries`). A latent group
+needs enough surviving candidates to cover its gold instances. That count
+is available only after decoding. Both overflows raise `TargetCapacityError`.
+The anchorless limit does not apply to natural groups. A group with no
+gold instances can still contribute a loss. A gold instance without
+a matching task specification is an error.
+
+The trial checks the original classification loss, all ten boundary
+components, their weighted total, the Record and relation losses and
+the final combined training loss. Finite terms can overflow when added.
+GLiNER2 replaces NaN and infinity with zero inside the boundary head,
+so checking only the returned total would miss some failures. The trial
+observes the ten inputs to `torch.nan_to_num` during the head's loss
+computation and rejects an unexpected count. Verification also checks
+classification and boundary losses during supervised evaluation.
+
+| Mode | When a nonfinite training loss term is reported |
+| --- | --- |
+| CPU or CUDA with `verify=True` | Immediately, before backward and the affected optimizer update. |
+| CUDA with `verify=False` | The trial checks its device flag on exit. GLiNER2 can raise earlier when it reads its own counters. Updates and saves may already have occurred. Discard the entire run, including its checkpoints. |
+
+Use fresh state for every timing run. The context restores methods and
+hooks, but it cannot undo optimizer updates. A missing or zero relation
+term can be legitimate when there are no applicable pairs. Compare
+supervision and individual losses against a reference run.
+
 ## Handle out-of-memory errors
 
 GLiNER2 2.2.2 can skip a batch after a CUDA out-of-memory error during
@@ -300,6 +471,8 @@ Its default failure handler can write the batch text and schema to
 During a trial, FlashGLiNER temporarily replaces `_record_failed_batch`
 on the trainer instance to re-raise the original error before that handler
 writes samples or skips the batch. It rejects competing overrides.
+The separate [auxiliary checks](#check-record-and-relation-losses) cover
+errors that would otherwise be caught inside the model.
 
 | Where the override lives | How to proceed |
 | --- | --- |
@@ -368,18 +541,7 @@ a known training state before continuing. Create a fresh model and trainer
 before restoring training state. The trial propagates batch failures and
 never retries a batch.
 
-To compare two trusted wheels from the checkout, run this command in the
-same pinned CPU environment. Build in a clean checkout. The build replaces
-same-named artifacts in `dist/`. Keep the two files in separate directories
-and verify their paths and SHA-256 digests before comparing them. Replace the
-paths below with the exact files. The script accepts identical inputs.
-
-```sh
-base=/path/to/baseline/flashgliner-0.1.0-py3-none-any.whl
-trial=/path/to/candidate/flashgliner-0.2.0rc1-py3-none-any.whl
-shasum -a 256 "$base" "$trial"
-python scripts/compare_wheels.py "$base" "$trial"
-```
+For a release audit, [compare the two installed versions using trusted wheel files](../reference/verification.md#compare-two-wheels).
 
 ## Prepare a CUDA trial
 
@@ -389,6 +551,8 @@ kernels 0.17.3 and one visible A100 SXM4. The target is the 40 GB device.
 Measurements on an 80 GB card cannot qualify a 40 GB memory budget.
 Use the 25-layer Japanese ModernBERT 310M encoder, FP32 parameters, BF16
 autocast, FlashAttention 2 and a dedicated, uncompiled single-device trainer.
+Set `bf16=True` and `fp16=False` in `TrainingConfig`. Keep the model
+weights in FP32 throughout training and avoid `model.bfloat16()`.
 Keep the CPU masks, 32 rows, zero workers and one micro-batch per update.
 Use strict training with no error skipping. Initialize all layers with
 standard non-reentrant checkpointing. Leave LoRA, distributed training,
@@ -401,7 +565,8 @@ PyTorch setting again after trainer construction. For normal timing start a
 fresh process with both flags false.
 
 The example assumes an initialized trainer, a training dataset `train_data`
-and a known number of training micro-batches `planned`.
+and a known number of training micro-batches `planned` for a fresh run.
+The trainer must already have `deterministic=True` for verification.
 Start with an empty policy. Supply limits only after a separate capacity test.
 
 ```python
@@ -412,15 +577,21 @@ import torch
 from flashgliner.checkpointing import Policy
 from flashgliner.checkpointing.trainer import cuda_checkpoint_trial
 
+assert trainer.config.deterministic and torch.are_deterministic_algorithms_enabled()
+for layer in trainer.model.encoder.layers:
+    layer.attn.deterministic_flash_attn = trainer.config.deterministic
+
+policy = Policy()  # Start at 25 layers until you qualify your own limits.
 try:
     with cuda_checkpoint_trial(
-        trainer, Policy(), expected_batches=planned, verify=True
+        trainer, policy, expected_batches=planned, verify=True
     ) as counts:
         trainer.train(train_data=train_data)
 except torch.cuda.OutOfMemoryError:
     logging.error("Checkpoint trial stopped after a CUDA out-of-memory error")
     raise
 
+assert trainer.global_step == planned == counts.completed.total()
 print(counts.completed, counts.fallbacks, counts.switches)
 ```
 
@@ -429,12 +600,19 @@ the policy limits, even with an empty policy. Verification counts layer replays,
 witnesses a gradient and reads the loss. Check actual FA2 calls, dtype and
 determinism separately. A backend setting alone cannot prove execution.
 
-Use `verify=False` only after verification. This omits the trial's layer
-and gradient hooks and per-batch loss readback. It still checks trainer
+Use `verify=False` only after verification. For an isolated training
+measurement use a disposable output directory, `logging_steps > planned`,
+`eval_strategy="no"` and `profile_first_n_steps=0` to avoid periodic logging,
+evaluation and profiling inside the timed interval.
+
+Timing omits the trial's layer
+and gradient hooks, gradient and parameter scans, evaluation loss checks
+and per-batch loss readback. It still checks trainer
 settings, ownership of the upstream hooks and the loss tensor's
 `requires_grad` flag. Those checks alone cannot prove that the loss
 depends on the encoder. The upstream trainer maintains its own hooks and
-device counters. Time the synchronized interval
-inside the context. The final counter check can invalidate the entire run
-on exit. Discard any failed run, including subsequent updates from that run.
+device counters. The trial accumulates loss flags and the trainer's
+reported gradient norm check on the device. Time the synchronized interval
+inside the context. Accept results only after the context exits successfully.
+Discard a failed run, including any updates or checkpoints made before exit.
 Report optimizer updates separately from backward counts.

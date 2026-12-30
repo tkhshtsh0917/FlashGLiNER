@@ -113,6 +113,7 @@ A100 SXM4. Install the CUDA 13.0 build of PyTorch 2.14.1 first. Preview
 the resolution, then remove `--dry-run` if the existing CUDA build is retained.
 
 ```sh
+python -m pip install --index-url https://download.pytorch.org/whl/cu130 "torch==2.14.1+cu130"
 python -m pip install --dry-run ".[train,fa2]" "gliner2==2.2.2" "torch==2.14.1+cu130" "transformers==5.22.1" "kernels==0.17.3"
 ```
 

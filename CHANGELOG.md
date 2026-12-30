@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Invalidate checkpointing trials when `trainer.train(...)` called through
+  the trial wrapper fails, including during the final save. Reject nested
+  `model(...)` calls from hooks and batch substitutions during trainer backward.
+- Require built targets even for classification-only training. Check the
+  combined training loss and block further guarded calls after an input,
+  forward, backward or optimizer failure, even if the caller catches it.
+- Propagate Record and relation errors during checkpointing trials.
+  Check classification, boundary and auxiliary terms before GLiNER2
+  replaces nonfinite values with zero. Verification stops before backward.
+  Timing rejects the run on exit, including nonfinite gradient norms.
+- Reject overridden optimizer steps and invalid FP32 clipping limits
+  or Adam epsilon values during checkpointing trials.
+- Restrict the Record index fallback to unsupported operations so that an
+  out-of-memory error cannot trigger a second allocation attempt.
+- Reject invalid trial batches, ambiguous classification task prefixes,
+  inconsistent relation role sets and debug batch recording.
+  Check gradients, updated weights and evaluation
+  losses during verification. Verify that wheel tests run the full suite.
+
 ## 0.2.0rc1
 
 - Added opt-in CPU verification and a separate CUDA trial for per-batch activation checkpointing in GLiNER2 2.2.2.

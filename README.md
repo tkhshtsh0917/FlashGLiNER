@@ -24,6 +24,12 @@ encoder and GLiNER2 2.2.2, follow the [candidate setup](docs/install.md#release-
 You opt in for one trainer and supply the batch limits. The stable v0.1.0
 packages below cover Record training and extraction.
 
+From an extracted source archive or checkout, install PyTorch first, then
+run `python -m pip install ".[train]"`. Record training and inference support
+GLiNER2 2.1.0, 2.2.0 and 2.2.2. Only the checkpointing trials require the
+pinned stack, including GLiNER2 2.2.2 and PyTorch 2.14.1. The source archive
+includes the tests. Use the matching checkout for the linked guides.
+
 ## Install v0.1.0
 
 Use Python 3.11 or later and GLiNER2 **2.1.0, 2.2.0 or 2.2.2**. The examples
@@ -142,6 +148,6 @@ and [changelog](CHANGELOG.md).
 
 ## License
 
-[Apache 2.0](LICENSE). The Record patch, relation generator and group
-decoder adapt GLiNER2 code. See the [upstream license](LICENSE-gliner2)
+[Apache 2.0](LICENSE). The Record patch, relation generator, group
+decoder and checkpointing trial adapt GLiNER2 code. See the [upstream license](LICENSE-gliner2)
 and [source notes](docs/reference/sources.md).

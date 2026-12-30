@@ -31,6 +31,11 @@ If you cannot install the package, copy `flashgliner/fast_records.py` from the s
 
 - Keep the model's existing candidate pool. Switching pools changes which candidates the model scores.
 - Check for `torch.nonzero_static` before running. The patch refuses installation if the operation is absent.
+  It retries with `torch.nonzero` only for `NotImplementedError`. OOM and
+  other runtime errors propagate to the caller of the index operation.
+  GLiNER2 can still catch them inside the model. Only the dedicated
+  [checkpointing trial](checkpointing.md#check-record-and-relation-losses)
+  adds the model and trainer checks described there.
 - Run a short deterministic comparison in a fresh process before a full training job. Keep the same weights, examples, target order, precision and optimizer. Check candidate spans, losses, gradients, weights and random state after each update.
 - In GLiNER2 2.2, set `TrainingConfig.deterministic=True` before constructing the Trainer for the comparison. Check `torch.are_deterministic_algorithms_enabled()` again after construction and immediately before measurement. Verify attention determinism separately if using FlashAttention.
 - If another library changes a patched function during training, removal preserves that change and reports the conflict. Restart with one owner before resuming.
@@ -42,6 +47,8 @@ See [verification](../reference/verification.md) for the coverage of the CPU sui
 The [0.2.0rc1 checkpointing trial](checkpointing.md) is opt-in. Applying the Record patch alone leaves the encoder checkpoint settings unchanged.
 
 Before starting a trial, [check the model and trainer](checkpointing.md#choose-the-model-and-trainer).
+Call [`trainer.train(...)` inside the trial](checkpointing.md#use-the-guarded-training-path)
+so the trial can record failures, including errors during the final save.
 If your application overrides `_record_failed_batch`, see
 [how to handle out-of-memory errors](checkpointing.md#handle-out-of-memory-errors)
 inside and outside the trial.
@@ -54,8 +61,9 @@ does not remove the Record patch. The standalone Colab file only provides
 the Record patch.
 
 This CPU example assumes the [dedicated trainer and dataset](checkpointing.md#choose-the-model-and-trainer)
-are ready to run their **first** update. Use this block in place of the
-training call in that example, inside the lifetime of the output directory.
+are ready to run their **first** update. Replace the entire `with checkpoint_trial(...)`
+block and its assertions. Keep the replacement inside `TemporaryDirectory` so
+the trainer can still write its outputs. Nesting trials raises an error.
 
 ```python
 from flashgliner import fast_records

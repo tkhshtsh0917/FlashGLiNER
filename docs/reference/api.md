@@ -133,13 +133,48 @@ cuda_checkpoint_trial(trainer, policy, *, expected_batches, verify, fixed14=Fals
   `True` for deterministic checks and `False` for [timing](../guides/checkpointing.md#prepare-a-cuda-trial).
   The flag controls checks. Configure determinism and FA2 separately.
 
+Call `trainer.train(...)` through the trainer instance inside the context.
+A reference saved before entry bypasses the trial's wrapper for that call.
+Let errors propagate out of the context. See the
+[guarded training path](../guides/checkpointing.md#use-the-guarded-training-path).
+
+The standalone policy returns a conservative decision for malformed inputs.
+Both trial modes reject them before counting an attempt. Only measurable
+32-row training batches can proceed. During verification, the trial checks
+the training loss, all non-None trainable gradients, the trainer's reported
+gradient norm, the updated trainable weights and supervised evaluation loss.
+These scans can synchronize the GPU. Timing mode omits the full gradient
+and weight scans and skips evaluation loss checks. It still checks the
+trainer's reported gradient norm and training loss flags at context exit.
+Both modes require the original trainer update method and positive, finite
+FP32 values for `max_grad_norm` and `adam_epsilon`.
+
+All training batches require collated targets (`build_targets=True`),
+including classification-only batches. Keep candidate generation enabled
+for supervised Record and relation heads. During verification, `model(batch)` and
+`model(batch=batch)` both check the combined loss on evaluation batches
+with targets. Prediction without targets skips the combined loss check.
+
+Both trials propagate Record and relation exceptions, including OOM and
+`TargetCapacityError`, before the affected optimizer update. Capacity depends
+on learned slots for anchorless groups and surviving candidates for latent
+groups. A failure recorded by a guard invalidates the trial even if caught.
+Verification rejects nonfinite classification, boundary, Record and
+relation terms and the combined training loss before backward. This
+includes boundary components that GLiNER2 would replace with zero.
+Timing defers this check until context exit. Discard all updates and saved state
+from a failed run. See [Record and relation checks](../guides/checkpointing.md#check-record-and-relation-losses).
+
 Both contexts yield a `Counts` object. Read it after a successful exit.
 Treat the counters as read-only.
 
 Both require `on_capacity_exceeded="raise"`. Leave `max_missing_entities=None`
 when `allow_invalid_samples=False`. With `True`, supply a nonnegative integer
 limit per context for missing training entity positions. Evaluation permits
-zero misses. To accept intentional word truncation, set `allow_truncation=True`.
+zero entity misses. These counters cover the `entities` task only.
+Separate [supervision checks](../guides/checkpointing.md#preserve-record-and-relation-targets)
+apply to relation roles, classification names and unaligned structured values.
+To accept intentional word truncation, set `allow_truncation=True`.
 See [input checks and resumption](../guides/checkpointing.md#account-for-unaligned-entities).
 
 Use one freshly constructed model per trainer. If the trial reports a
@@ -150,8 +185,8 @@ the check.
 | Attribute | Meaning |
 | --- | --- |
 | `attempted` | Training micro-batches that reached mode selection, keyed by 0, 14 or 25 |
-| `completed` | Backward calls that returned and passed the immediate checks, keyed by mode |
-| `fallbacks` | Reasons for choosing 25 on attempted batches, including `unconfigured` |
+| `completed` | Backward calls that passed the immediate checks, keyed by selected mode. Timing does not count layer replays. |
+| `fallbacks` | Only `unconfigured` and `outside_limits` for valid 25-layer decisions |
 | `switches` | Changes between consecutive attempted modes. The first selection counts as zero changes. |
 | `train_inputs`, `eval_inputs` | Separate input diagnostics. Counts reflect collation, including rejected batches. |
 
@@ -168,13 +203,17 @@ cannot establish that the source data was intact.
 | `prebuilt_batches` | Training batches without a matching in-context collation |
 
 Start a fresh `trainer.train()` run with all gradients set to `None`.
-The trial checks supervision per training batch and per evaluation row.
+The trial checks for supervision per training batch and per evaluation row.
+An accepted row can still have a reversed relation or an unintended
+all-zero classification target. Check the collated values against the source.
 See [input constraints](../guides/checkpointing.md#preserve-record-and-relation-targets)
 before converting raw records.
 
 An invalid option type raises `TypeError`. An invalid batch budget raises
-`ValueError`. Incompatible models can raise `TypeError`. Unsupported setups,
+`ValueError`. Incompatible models can raise `TypeError`. Record capacity
+overflows raise `TargetCapacityError`. Unsupported setups,
 changed hooks, missing or detached training loss, incomplete runs and
-failed checks can raise `RuntimeError`.
-An error can surface during context exit. See [failure handling](../guides/checkpointing.md#handle-out-of-memory-errors)
+failed checks can raise `RuntimeError`. GLiNER2 can raise `FloatingPointError`
+when it reads delayed nonfinite loss counters, including at CUDA trial exit.
+See [failure handling](../guides/checkpointing.md#handle-out-of-memory-errors)
 before reusing a trainer.
