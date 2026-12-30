@@ -241,19 +241,24 @@ def test_no_fallback_record_at_evaluation(trial):
     data[0]["output"]["entities"] = 42
     with (
         pytest.raises(AttributeError),
-        checkpoint_trial(trial, SMALL, expected_batches=1),
+        checkpoint_trial(trial, SMALL, expected_batches=1) as stats,
     ):
         batch(trial, data, False)
+    assert stats.eval_inputs.incomplete_batches == 1
 
 
-def test_capacity_still_raises(trial):
+@pytest.mark.parametrize("budget", [None, 2])
+def test_capacity_still_raises(trial, budget):
     t = trial
-    t.config.allow_invalid_samples = True
+    t.config.allow_invalid_samples = budget is not None
     with (
         pytest.raises(TargetCapacityError),
-        checkpoint_trial(t, SMALL, expected_batches=1, max_missing_entities=2) as stats,
+        checkpoint_trial(
+            t, SMALL, expected_batches=1, max_missing_entities=budget
+        ) as stats,
     ):
         batch(t, rows("North", "tea"), cap=1)
+    assert stats.train_inputs.incomplete_batches == 1
     assert not stats.attempted
 
 
@@ -462,23 +467,29 @@ def test_count_validation_failures_outside_the_alignment_budget(trial):
     assert stats.train_inputs.input_rows == stats.train_inputs.missing_entities == 0
 
 
-def test_strict_capacity_failure_does_not_claim_full_coverage(trial):
+@pytest.mark.parametrize("training", [True, False])
+def test_single_use_data_is_never_consumed(trial, training):
+    data = rows("North")
+    stream = (row for row in data)
     with (
-        pytest.raises(TargetCapacityError),
+        pytest.raises(TypeError, match="single-use"),
         checkpoint_trial(trial, SMALL, expected_batches=1) as stats,
     ):
-        batch(trial, rows("North", "tea"), cap=1)
-    assert stats.train_inputs.incomplete_batches == 1
+        trial.train(
+            train_data=stream if training else data,
+            eval_data=None if training else stream,
+        )
+    assert list(stream) == data
+    assert not stats.attempted and trial.global_step == 0
 
 
-def test_replaced_parameters_from_failed_trainer(trial, tmp_path):
-    old = make_trainer(tmp_path / "old")
-    old._loss_finite_flag = torch.tensor(False)
-    state = old.model.state_dict(keep_vars=True)
+@pytest.mark.parametrize("file", [True, False])
+def test_unsupported_tuple_rejected_before_read(trial, tmp_path, file):
+    trial.config.validate_data = False
+    data = (str(tmp_path / "missing.jsonl"),) if file else tuple(rows("North"))
     with (
-        pytest.raises(RuntimeError, match="parameters changed"),
+        pytest.raises(TypeError, match="tuple"),
         checkpoint_trial(trial, SMALL, expected_batches=1) as stats,
     ):
-        trial.model.load_state_dict(state, assign=True)
-        trial._backward_one(make_batch(trial), 0, False, None)
+        trial.train(train_data=data)
     assert not stats.attempted

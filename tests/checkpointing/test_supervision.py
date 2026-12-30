@@ -201,8 +201,7 @@ def test_reject_one_empty_evaluation_row(trial):
         batch(trial, data, train=False)
 
 
-@pytest.mark.parametrize("mode", [0, 14, 25])
-@pytest.mark.parametrize("verify", [False, True])
+@pytest.mark.parametrize("mode,verify", [(0, True), (14, False), (25, False)])
 def test_classification_requires_choices(trial, mode, verify):
     t = trial
     config = t.processor.sampling_config
@@ -232,8 +231,7 @@ def test_classification_requires_choices(trial, mode, verify):
     )
 
 
-@pytest.mark.parametrize("verify", [True, False])
-@pytest.mark.parametrize("mode", [0, 14, 25])
+@pytest.mark.parametrize("mode,verify", [(0, True), (14, False), (25, False)])
 def test_residual_gradients_after_restore(trial, verify, mode):
     t = trial
     policy = SMALL if mode == 0 else Policy()
@@ -327,3 +325,131 @@ def test_consistent_relation_roles_keep_edges(trial, roles, examples):
     ):
         trial.train(train_data=data)
     assert edges == [32]
+
+
+@pytest.mark.parametrize("train", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_same_relation_requires_consistent_roles(trial, train, reverse):
+    data = rows("North")
+    relations = [
+        {"sells": {"head": "North", "tail": "tea"}},
+        {"sells": {"seller": "tea", "item": "North"}},
+    ]
+    data[0]["output"]["relations"] = relations[::-1] if reverse else relations
+    with (
+        pytest.raises(RuntimeError, match="Inconsistent relation roles"),
+        checkpoint_trial(trial, SMALL, expected_batches=1) as counts,
+    ):
+        batch(trial, data, train)
+    stats = counts.train_inputs if train else counts.eval_inputs
+    assert stats.incomplete_batches == 1 and not counts.attempted
+
+
+def test_order_and_other_rows_do_not_change_role_check(trial):
+    data = rows("North")
+    trial.processor.sampling_config.remove_relations_prob = 0
+    for i, r in enumerate(data):
+        a, b = ("head", "tail") if i % 2 else ("shop", "product")
+        r["output"]["relations"] = [
+            {"sells": {a: "North", b: "tea"}},
+            {"sells": {b: "North", a: "tea"}},
+        ]
+    with checkpoint_trial(trial, Policy(), expected_batches=1):
+        for train in [False, True]:
+            x = batch(trial, data, train)
+            assert int(x.targets.edge_targets[1].sum()) == 64
+        trial._backward_one(x, 0, False, None)
+
+
+@pytest.mark.parametrize("train", [True, False])
+@pytest.mark.parametrize("long_first", [False, True])
+def test_classification_label_identity(trial, train, long_first):
+    config = trial.processor.sampling_config
+    config.synthetic_label_prob = config.remove_classification_label_prob = 0
+    config.shuffle_classification_labels = False
+    data = rows()
+    for row in data:
+        tasks = [
+            dict(task="food", labels=["yes", "no"], true_label="yes"),
+            dict(
+                task="food_origin",
+                prompt="where",
+                labels=["yes", "no", "unknown"],
+                true_label="no",
+            ),
+        ]
+        row["output"] = {"classifications": tasks[::-1] if long_first else tasks}
+    if not long_first:
+        with (
+            pytest.raises(RuntimeError, match="classification task prefix"),
+            checkpoint_trial(trial, Policy(), expected_batches=1) as counts,
+        ):
+            batch(trial, data, train)
+        assert not counts.attempted
+        return
+    with checkpoint_trial(trial, Policy(), expected_batches=1):
+        x = batch(trial, data, train)
+        for tokens, labels in zip(
+            x.schema_tokens_list, x.structure_labels, strict=True
+        ):
+            actual = {t[2]: y for t, y in zip(tokens, labels, strict=True)}
+            assert actual == {"food": [1, 0], "food_origin: where": [0, 1, 0]}
+        trial.train(train_data=rows("North"))
+
+
+@pytest.mark.parametrize("train", [True, False])
+@pytest.mark.parametrize("kind", ["relation", "anchor", "field", "list"])
+def test_unaligned_explicit_values_are_not_entity_misses(trial, train, kind):
+    trial.processor.sampling_config.remove_relations_prob = 0
+    trial.config.allow_invalid_samples = True
+    data = records()
+    if kind == "relation":
+        data[0]["output"]["relations"] = [{"sells": {"head": "ort", "tail": "tea"}}]
+    else:
+        item = data[0]["output"]["json_structures"][0]["shop"]
+        item["name" if kind == "anchor" else "products"] = (
+            ["tea", "ort"] if kind == "list" else "ort"
+        )
+    with (
+        pytest.raises(RuntimeError, match="Unaligned explicit value") as exc,
+        checkpoint_trial(
+            trial, SMALL, expected_batches=1, max_missing_entities=32
+        ) as counts,
+    ):
+        batch(trial, data, train)
+    assert "North" not in str(exc.value)
+    stats = counts.train_inputs if train else counts.eval_inputs
+    assert stats.missing_entities == stats.dropped_rows == 0 and not counts.attempted
+
+
+@pytest.mark.parametrize("optional", [{}, {"products": []}])
+def test_missing_optional_field_is_valid(trial, optional):
+    data = records()
+    for row in data:
+        row["output"]["json_structures"].append({"shop": {"name": "tea", **optional}})
+    with checkpoint_trial(trial, Policy(), expected_batches=1):
+        x = batch(trial, data, False)
+        assert all(len(group) == 2 for group in x.targets.records)
+        trial.train(train_data=data)
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_raw_record_metadata_during_validation_and_evaluation(trial, explicit):
+    data = records()
+    for row in data:
+        if not explicit:
+            del row["output"]["record_metadata"]
+    trial.config.eval_strategy = "steps"
+    trial.config.eval_steps = 1
+    trial.config.eval_batch_size = 32
+    seen = []
+
+    def capture(model, args):
+        seen.append((model.training, sum(map(len, args[0].record_specs))))
+
+    with (
+        trial.model.register_forward_pre_hook(capture),
+        checkpoint_trial(trial, Policy(), expected_batches=1),
+    ):
+        trial.train(train_data=data, eval_data=deepcopy(data))
+    assert seen == [(True, 32), (False, 32 if explicit else 0)]

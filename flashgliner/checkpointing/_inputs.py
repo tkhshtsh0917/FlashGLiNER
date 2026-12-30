@@ -1,6 +1,6 @@
 """Per-trial input accounting for the GLiNER2 2.2.2 CPU collator."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from functools import partial
@@ -73,14 +73,54 @@ def _check_relation_roles(schema):
     # roles are present it serializes only those roles, losing the others.
     if not isinstance(schema, Mapping):
         return
+    seen = {}
     for relation in schema.get("relations") or ():
         if not isinstance(relation, Mapping):
             continue
-        for roles in relation.values():
+        for name, roles in relation.items():
             if isinstance(roles, Mapping):
                 reserved = {"head", "tail"}.intersection(roles)
                 if reserved and len(reserved) < len(roles):
                     raise RuntimeError(_MIXED_ROLES)
+                keys = frozenset(roles)
+                if seen.setdefault(name, keys) != keys:
+                    raise RuntimeError(
+                        "Inconsistent relation roles for the same relation in one row"
+                    )
+
+
+def _check_classifications(schema):
+    # GLiNER2 looks up each rendered prompt with the first matching task
+    # prefix. A shorter task is safe if the longer one comes first.
+    if not isinstance(schema, Mapping):
+        return
+    previous = []
+    for item in schema.get("classifications") or ():
+        task = item["task"]
+        prompt = item.get("prompt")
+        rendered = f"{task}: {prompt}" if prompt else task
+        if any(rendered.startswith(name) for name in previous):
+            raise RuntimeError(
+                "Ambiguous classification task prefix. Use distinct task names "
+                "or place longer names before their prefixes."
+            )
+        previous.append(task)
+
+
+def _unaligned_task(processed, results):
+    # Compare the actual sampled values with their resolved positions.
+    # An omitted optional field has the same sentinel as a missing value.
+    for labels, result in zip(processed["structure_labels"], results, strict=True):
+        task = result["task_type"]
+        if task not in ("relations", "json_structures"):
+            continue
+        for raw, resolved in zip(labels[1], result["output"][1], strict=True):
+            for field, spans in zip(raw, resolved, strict=True):
+                values = field if isinstance(field, list) else [field]
+                if values and all(v is not None and v != "" for v in values):
+                    if not spans or (-1, -1) in spans:
+                        return task
+    return None
 
 
 def _record_fields_changed(schema, example):
@@ -240,6 +280,10 @@ class InputAudit:
                 "Found existing gradients before training. Start a fresh run "
                 "with model.zero_grad(set_to_none=True)."
             )
+        if isinstance(data, Iterator):
+            raise TypeError("Pass a list or dataset instead of a single-use iterator.")
+        if isinstance(data, tuple):
+            raise TypeError("GLiNER2 requires a list instead of a tuple.")
         validate = is_train and self.trainer.config.validate_data
         first = data[0] if isinstance(data, list) and data else data
         from_file = isinstance(first, (str, Path))
@@ -247,7 +291,8 @@ class InputAudit:
             _check_source_rows(
                 data.data if isinstance(data, upstream.ExtractorDataset) else data
             )
-        isolated = _isolated_data(data, validate, self.counts.train_inputs)
+        stats = self.counts.train_inputs if is_train else self.counts.eval_inputs
+        isolated = _isolated_data(data, validate, stats)
         # JSONL records first become available during preflight or, without
         # validation, in the loader. Never read a file twice for this check.
         if from_file and validate and isinstance(isolated, list):
@@ -274,20 +319,24 @@ class InputAudit:
         stats.incomplete_batches += 1
         for _, schema in batch:
             _check_relation_roles(schema)
+            _check_classifications(schema)
         before = stats.truncated_rows
-        if max_len is None:
+        build = self.processor._build_outputs
+        unaligned = None
+
+        def observe(processed, schema, ctx, **options):
+            nonlocal unaligned
+            truncated = ctx.char_limit is not None
+            stats.truncated_rows += int(truncated)
+            results = build(processed, schema, ctx, **options)
+            # Delay failure until after upstream's per-row skip handler.
+            # A cut can legitimately remove an otherwise aligned value.
+            if not truncated and unaligned is None:
+                unaligned = _unaligned_task(processed, results)
+            return results
+
+        with _temporary_attribute(self.processor, "_build_outputs", observe):
             result = original(batch, max_len=max_len, **kwargs)
-        else:
-            # Read the actual truncation decision without tokenizing or
-            # sampling again. Raising here could be swallowed by error_policy.
-            build = self.processor._build_outputs
-
-            def observe(processed, schema, ctx, **options):
-                stats.truncated_rows += int(ctx.char_limit is not None)
-                return build(processed, schema, ctx, **options)
-
-            with _temporary_attribute(self.processor, "_build_outputs", observe):
-                result = original(batch, max_len=max_len, **kwargs)
         dropped = len(batch) - len(result)
         stats.dropped_rows += dropped
         if self.limit is not None:
@@ -303,6 +352,8 @@ class InputAudit:
             raise RuntimeError(
                 "max_len truncated input. Check the effective length limit."
             )
+        if unaligned:
+            raise RuntimeError(f"Unaligned explicit value in {unaligned}")
         if self.limit is not None:
             if missing and (not training or self.used > self.limit):
                 raise RuntimeError(
