@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from importlib.metadata import version
+from math import isfinite
 
 import gliner2
 import torch
@@ -23,6 +24,7 @@ from transformers.models.modernbert.modeling_modernbert import (
 from flashgliner.fast_records import _is_upstream
 from flashgliner.harness import _temporary_attribute
 
+from ._auxiliary import AuxiliaryGuard
 from ._inputs import InputAudit, InputCounts
 from .policy import ROWS, Decision, Policy, measure
 
@@ -36,7 +38,9 @@ _TRAINER_METHODS = (
     "train",
     "_prepare_data",
     "_backward_one",
+    "_optimizer_step",
     "_record_failed_batch",
+    "_record_debug_batch",
     "_flush_delayed_counters",
 )
 
@@ -124,6 +128,12 @@ def _check_attention(encoder, deterministic):
             raise RuntimeError(f"Unexpected FA2 settings at layer {i}")
 
 
+def _positive_fp32(value):
+    # Reject configuration values that underflow to zero in the optimizer.
+    info = torch.finfo(torch.float32)
+    return type(value) in (int, float) and info.tiny * info.eps <= value <= info.max
+
+
 def _check_config(trainer, cuda):
     cfg = trainer.config
     if cfg.on_capacity_exceeded != "raise":
@@ -149,6 +159,10 @@ def _check_config(trainer, cuda):
         conflicts.append("num_workers=0")
     if cfg.compile_model or cfg.use_lora:
         conflicts.append("compile_model=False and use_lora=False")
+    if not _positive_fp32(cfg.adam_epsilon):
+        conflicts.append("finite positive adam_epsilon")
+    if not _positive_fp32(cfg.max_grad_norm):
+        conflicts.append("finite positive max_grad_norm")
     if cfg.debug_global_steps:
         conflicts.append("empty debug_global_steps")
     if cfg.skip_step_errors or not cfg.strict_training or cfg.ignore_nonfinite_losses:
@@ -191,7 +205,7 @@ def _check_config(trainer, cuda):
         )
 
 
-def _check_target(trainer, *, cuda=False):
+def _check_target(trainer, *, cuda=False, auxiliary=None):
     expected_transformers = "5.22.1" if cuda else "5.20.2"
     if (
         gliner2.__version__ != "2.2.2"
@@ -219,8 +233,17 @@ def _check_target(trainer, *, cuda=False):
         or any(type(layer) is not ModernBertEncoderLayer for layer in layers)
     ):
         raise TypeError("Expected 25 distinct ModernBERT layers")
+    if auxiliary is None and _OWNER in vars(model.encoder):
+        raise RuntimeError("Checkpoint trial already active")
     for module in (model, model.encoder, *layers):
-        if "forward" in vars(module) or module._compiled_call_impl is not None:
+        owned = (
+            module is model
+            and auxiliary is not None
+            and vars(module).get("forward") is auxiliary.bindings[model, "forward"]
+        )
+        if (
+            "forward" in vars(module) and not owned
+        ) or module._compiled_call_impl is not None:
             raise RuntimeError("Custom or compiled model forward")
     if cuda:
         _check_attention(model.encoder, trainer.config.deterministic)
@@ -282,6 +305,17 @@ def _check_flags(layers, fn, selected):
             raise RuntimeError(f"Checkpoint configuration changed at layer {i}")
 
 
+def _require_finite(tensors, description):
+    # Reduce on device without a parameter-sized boolean mask. Transfer
+    # a single verdict, even for a model with hundreds of parameters.
+    bounds = []
+    for tensor in tensors:
+        if tensor is not None and tensor.numel():
+            bounds.extend(torch.aminmax(tensor.detach()))
+    if not bounds or not torch.isfinite(torch.stack(bounds)).all():
+        raise RuntimeError(f"Nonfinite {description}")
+
+
 @contextmanager
 def _observe(layers, fn, selected, *, verify):
     # Pre-hooks also run on checkpoint replay, even when replay stops early.
@@ -333,9 +367,26 @@ def _observe(layers, fn, selected, *, verify):
             raise RuntimeError("No encoder backward pass")
 
 
-def _abort(batch, *, data_loader_step, error):
-    # Upstream records the input and skips OOM batches even in strict mode.
-    raise error
+class _TrialState:
+    """Remember the first failure without keeping its traceback or tensors."""
+
+    def __init__(self):
+        self.failure = None
+
+    def check(self):
+        if self.failure is not None:
+            raise RuntimeError(f"An earlier {self.failure} failed")
+
+    @contextmanager
+    def protect(self, source="trial check"):
+        self.check()
+        try:
+            yield
+            # A nested call may have caught another guard's exception.
+            self.check()
+        except BaseException:
+            self.failure = self.failure or source
+            raise
 
 
 @contextmanager
@@ -434,8 +485,67 @@ def _trial(
     previous = None
     last_position = None
     original = trainer._backward_one
+    update = trainer._optimizer_step
+    state = _TrialState()
+    run_train = state.protect("training run")(trainer.train)
+    updating = False
+
+    def abort(batch, *, data_loader_step, error):
+        # Never mask the original exception, even after a failed backward.
+        state.failure = state.failure or "trial check"
+        raise error
+
+    @state.protect()
+    def block_debug(*args, **kwargs):
+        # Upstream writes the batch before it calls _backward_one.
+        raise RuntimeError("Debug batch recording is disabled during trials")
+
+    @state.protect()
+    def guarded_update():
+        nonlocal updating
+        if updating:
+            raise RuntimeError("Optimizer update already in progress")
+        inputs.check()
+        auxiliary.check()
+        if counts.attempted != counts.completed:
+            raise RuntimeError("Cannot update during an incomplete backward")
+        if not _positive_fp32(trainer.config.max_grad_norm):
+            raise RuntimeError("Expected finite positive max_grad_norm")
+        updating = True
+        try:
+            applied = update()
+        finally:
+            updating = False
+        if applied is not True:
+            raise RuntimeError("Optimizer update was skipped")
+        norm = trainer._last_grad_norm
+        if isinstance(norm, torch.Tensor) and norm.ndim == 0:
+            ok = torch.isfinite(norm.detach())
+        elif type(norm) in (int, float):
+            ok = isfinite(norm)
+        else:
+            raise RuntimeError("Expected a scalar gradient norm")
+        if verify:
+            _require_finite(parameters, "parameter after optimizer step")
+            if not ok:
+                raise RuntimeError("Nonfinite gradient norm after optimizer step")
+        else:
+            auxiliary.defer(ok)
+        return applied
+
+    @state.protect()
+    def check_evaluation(module, args, kwargs, output):
+        batch = args[0] if args else kwargs.get("batch")
+        if module.training or getattr(batch, "targets", None) is None:
+            return
+        loss = output.get("total_loss")
+        if not isinstance(loss, torch.Tensor) or not torch.isfinite(loss).all():
+            raise RuntimeError("Missing or nonfinite evaluation loss")
 
     def check_installed():
+        state.check()
+        if updating:
+            raise RuntimeError("Optimizer update already in progress")
         if (
             trainer.model is not model
             or model.encoder is not encoder
@@ -445,10 +555,12 @@ def _trial(
         if (
             getattr(trainer, _OWNER, None) is not owner
             or getattr(encoder, _OWNER, None) is not owner
-            or "train" in vars(trainer)
+            or trainer.train is not run_train
             or "_flush_delayed_counters" in vars(trainer)
             or trainer._backward_one is not backward
-            or trainer._record_failed_batch is not _abort
+            or trainer._record_failed_batch is not abort
+            or trainer._record_debug_batch is not block_debug
+            or trainer._optimizer_step is not guarded_update
         ):
             raise RuntimeError("Trial hooks changed")
         if trainer.config.deterministic is not deterministic or (
@@ -456,8 +568,9 @@ def _trial(
             or torch.is_deterministic_algorithms_warn_only_enabled()
         ):
             raise RuntimeError("Deterministic algorithm settings changed")
+        auxiliary.check()
         if verify:
-            _check_target(trainer, cuda=cuda)
+            _check_target(trainer, cuda=cuda, auxiliary=auxiliary)
         else:
             _check_config(trainer, cuda)
             if cuda:
@@ -471,6 +584,7 @@ def _trial(
         _check_finite_hooks(trainer, current)
         _check_flags(layers, fn, _MODES[25])
 
+    @state.protect()
     def backward(batch, step, use_amp, amp_dtype, *, is_last_micro=True):
         nonlocal previous, last_position
         check_installed()
@@ -489,13 +603,16 @@ def _trial(
             if position not in ((epoch, index + 1), (epoch + 1, 0)):
                 raise RuntimeError("Discontinuous micro-batch sequence")
         last_position = position
-        inputs.consume(batch)
+        with state.protect("input check"):
+            inputs.consume(batch)
         if fixed14:
             if measure(batch) is None:
                 raise RuntimeError("Invalid fixed-14 comparison batch")
             decision = Decision(14, "fixed")
         else:
             decision = policy.for_batch(batch)
+            if decision.reason not in ("qualified", "unconfigured", "outside_limits"):
+                raise RuntimeError(f"Invalid checkpoint trial batch: {decision.reason}")
         mode = decision.layers
         counts.attempted[mode] += 1
         if mode == 25:
@@ -504,9 +621,10 @@ def _trial(
             counts.switches += 1
         previous = mode
         with _observe(layers, fn, _MODES[mode], verify=verify):
-            loss = original(
-                batch, step, use_amp, amp_dtype, is_last_micro=is_last_micro
-            )
+            with auxiliary.trainer_forward(batch):
+                loss = original(
+                    batch, step, use_amp, amp_dtype, is_last_micro=is_last_micro
+                )
             # The reported loss is detached by design. Inspect the original
             # output metadata before accepting a synthetic zero-loss backward.
             source_loss = trainer._last_train_outputs.get("total_loss")
@@ -516,9 +634,16 @@ def _trial(
             ):
                 raise RuntimeError("Expected a differentiable total_loss")
         check_installed()
-        # CUDA timing relies on the upstream device counter, drained at exit.
+        # Upstream clears its skip counter before raising at a logging boundary.
+        # Retain the verdict even when the caller catches that error.
+        if not verify:
+            auxiliary.defer(trainer._loss_finite_flag)
         if verify and (not trainer._loss_finite_flag or not torch.isfinite(loss).all()):
             raise RuntimeError("Nonfinite loss")
+        if verify:
+            # The two layer-0 witnesses establish reachability only. Inspect
+            # the actual accumulated gradients after every hook has run.
+            _require_finite((p.grad for p in parameters), "parameter gradient")
         counts.completed[mode] += 1
         return loss
 
@@ -526,18 +651,35 @@ def _trial(
         for name in _TRAINER_METHODS:
             if name in vars(trainer):
                 raise _method_conflict(name, on_class=False)
+        stack.enter_context(_temporary_attribute(trainer, "train", run_train))
         stack.enter_context(
-            _temporary_attribute(trainer, "_record_failed_batch", _abort)
+            _temporary_attribute(trainer, "_record_failed_batch", abort)
         )
         stack.enter_context(_temporary_attribute(trainer, "_backward_one", backward))
-        inputs.install(stack)
+        stack.enter_context(
+            _temporary_attribute(trainer, "_record_debug_batch", block_debug)
+        )
+        auxiliary = AuxiliaryGuard(model, stack, state, verify=verify)
+        stack.enter_context(
+            _temporary_attribute(trainer, "_optimizer_step", guarded_update)
+        )
+        if verify:
+            stack.enter_context(
+                model.register_forward_hook(check_evaluation, with_kwargs=True)
+            )
+        inputs.install(stack, state)
         check_installed()
         yield counts
+        if state.failure and not verify:
+            # A caught logging failure may have reset the trainer's skip counter.
+            # Report the deferred loss error before the generic failed-run error.
+            auxiliary.finish()
         check_installed()
         if cuda or not verify:
             if counts.completed and trainer._skip_counter is None:
                 raise RuntimeError("Missing delayed loss counter")
             trainer._flush_delayed_counters()
+        auxiliary.finish()
         if (
             counts.attempted != counts.completed
             or counts.completed.total() != expected_batches

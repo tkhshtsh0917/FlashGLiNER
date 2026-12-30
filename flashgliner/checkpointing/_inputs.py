@@ -237,10 +237,9 @@ class InputAudit:
         self.allow_truncation = allow_truncation
         self.pending = None
         self.used = 0
-        self.failed = False
         self.bindings = []
 
-    def install(self, stack):
+    def install(self, stack, state):
         # The partials hold bound methods. Break the cycle on every exit so
         # a completed trial cannot keep a trainer and its GPU tensors alive.
         stack.callback(self.bindings.clear)
@@ -251,13 +250,11 @@ class InputAudit:
         ):
             if name in vars(obj):
                 raise RuntimeError(f"Conflicting input method: {name}")
-            wrapper = partial(wrap, getattr(obj, name))
+            wrapper = state.protect("input check")(partial(wrap, getattr(obj, name)))
             stack.enter_context(_temporary_attribute(obj, name, wrapper))
             self.bindings.append((obj, name, wrapper))
 
     def check(self):
-        if self.failed:
-            raise RuntimeError("An earlier input check failed")
         if self.trainer.config.allow_invalid_samples is not (self.limit is not None):
             raise RuntimeError(
                 "allow_invalid_samples=True requires an explicit max_missing_entities "
@@ -270,7 +267,6 @@ class InputAudit:
 
     def prepare(self, original, data, is_train=True):
         self.check()
-        self.failed = True
         # load_state_dict copies weights but leaves existing gradients intact.
         # Check once on the standard train() path, outside manual backward runs.
         if is_train and any(
@@ -300,14 +296,12 @@ class InputAudit:
         dataset = original(isolated, is_train=is_train)
         if from_file and not validate:
             _check_source_rows(dataset.data)
-        self.failed = False
         return dataset
 
     def collate(self, training, original, batch, max_len=None, **kwargs):
         if not training and not kwargs.get("build_targets"):
             return original(batch, max_len=max_len, **kwargs)
         self.check()
-        self.failed = True
         stats = self.counts.train_inputs if training else self.counts.eval_inputs
         if kwargs.get("on_capacity_exceeded", "raise") != "raise":
             raise RuntimeError("Trial collation requires on_capacity_exceeded='raise'")
@@ -367,11 +361,9 @@ class InputAudit:
         if training:
             # Pinning reconstructs the batch but preserves these lists.
             self.pending = result.structure_labels
-        self.failed = False
         return result
 
     def consume(self, batch):
-        self.failed = True
         if not any(_has_supervision(batch, i) for i in range(len(batch))):
             raise RuntimeError(
                 "Training batch contains no tasks with queries or labeled choices "
@@ -388,4 +380,3 @@ class InputAudit:
             if _missing_entities(batch)[1]:
                 raise RuntimeError("Prebuilt batch contains missing entities")
         self.pending = None
-        self.failed = False

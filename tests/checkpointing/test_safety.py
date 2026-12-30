@@ -12,7 +12,7 @@ import torch
 from gliner2.models.boundary.model import BoundaryExtractorModel
 from gliner2.training import GLiNER2Trainer
 
-from flashgliner import checkpointing, fast_records
+from flashgliner import checkpointing
 from flashgliner.checkpointing import Policy, measure
 from flashgliner.checkpointing import trainer as trial_api
 from flashgliner.checkpointing.trainer import _trial, checkpoint_trial
@@ -23,24 +23,6 @@ from .test_training import make_batch, make_trainer
 def test_checkpointing_exports():
     assert set(checkpointing.__all__) == {"Limits", "Decision", "Policy", "measure"}
     assert set(trial_api.__all__) == {"checkpoint_trial", "cuda_checkpoint_trial"}
-
-
-@pytest.fixture
-def trainer(tmp_path):
-    trainer = make_trainer(tmp_path)
-    encoder = trainer.model.encoder
-    fast_records.apply()
-    try:
-        yield trainer
-    finally:
-        fast_records.revert()
-        assert "_flashgliner_checkpoint_trial" not in vars(encoder)
-        assert "_flashgliner_checkpoint_trial" not in vars(trainer)
-        assert "_backward_one" not in vars(trainer)
-        assert "_record_failed_batch" not in vars(trainer)
-        for layer in encoder.layers:
-            assert not layer._forward_pre_hooks
-            assert not layer._forward_hooks
 
 
 def _backward(trainer, batch, step=0):
@@ -276,7 +258,16 @@ def test_second_owner_does_not_displace_first(trainer):
     assert "_flashgliner_checkpoint_trial" not in vars(other)
 
 
-@pytest.mark.parametrize("name", ["_backward_one", "_record_failed_batch"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "train",
+        "_backward_one",
+        "_record_failed_batch",
+        "_record_debug_batch",
+        "_optimizer_step",
+    ],
+)
 def test_keep_foreign_replacement(trainer, name):
     replacement = object()
     with (
@@ -484,20 +475,20 @@ def test_model_requirement_errors(trainer, change, message):
 
 
 @pytest.mark.parametrize(
-    "change",
+    "change, message",
     [
-        "version",
-        "trainer",
-        "foreign",
-        "fp32",
-        "duplicate",
-        "partial",
-        "kwargs",
-        "layer",
-        "forward",
+        ("version", "Unsupported library version"),
+        ("trainer", "instance override"),
+        ("foreign", "upstream BoundaryExtractor"),
+        ("fp32", "FP32 parameters"),
+        ("duplicate", "25 distinct"),
+        ("partial", "Checkpoint configuration changed"),
+        ("kwargs", "non-reentrant"),
+        ("layer", "Checkpoint configuration changed"),
+        ("forward", "Custom model method"),
     ],
 )
-def test_refuse_modified_target(trainer, change, monkeypatch):
+def test_refuse_modified_target(trainer, change, message, monkeypatch):
     layers = trainer.model.encoder.layers
     layer = layers[3]
     if change == "version":
@@ -522,7 +513,7 @@ def test_refuse_modified_target(trainer, change, monkeypatch):
             type(layer), "forward", wraps(method)(lambda *a, **kw: method(*a, **kw))
         )
     with (
-        pytest.raises((TypeError, RuntimeError)),
+        pytest.raises((TypeError, RuntimeError), match=message),
         checkpoint_trial(trainer, Policy(), expected_batches=1),
     ):
         pytest.fail("Modified target accepted")
@@ -617,3 +608,40 @@ def test_cuda_device_gate_rejects_cpu_and_multiple_gpus(monkeypatch):
         monkeypatch.setattr(torch.cuda, "device_count", lambda n=count: n)
         with pytest.raises(RuntimeError, match="exactly one"):
             _cuda_environment()
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize(
+    "reason",
+    ["non_cpu_mask", "mismatched_counts", "invalid_padding", "mismatched_inputs"],
+)
+def test_invalid_batch_never_counts_as_fallback(trainer, reason, fixed):
+    batch = make_batch(trainer)
+    if reason == "non_cpu_mask":
+        batch.text_word_mask = batch.text_word_mask.to("meta")
+    elif reason == "mismatched_counts":
+        batch.original_lengths[0] -= 1
+    elif reason == "invalid_padding":
+        batch.attention_mask[0, 0] = 0
+    else:
+        batch.input_ids = batch.input_ids[:, :-1]
+    assert Policy().for_batch(batch).reason == reason
+    with (
+        pytest.raises(RuntimeError, match="earlier trial check"),
+        checkpoint_trial(trainer, Policy(), expected_batches=1, fixed14=fixed) as stats,
+    ):
+        with pytest.raises(RuntimeError, match="fixed-14" if fixed else reason):
+            _backward(trainer, batch)
+        assert not stats.attempted and not stats.completed and not stats.fallbacks
+        with pytest.raises(RuntimeError, match="earlier trial check"):
+            _backward(trainer, make_batch(trainer))
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_invalid_adam_epsilon(trainer, value):
+    trainer.config.adam_epsilon = value
+    with (
+        pytest.raises(RuntimeError, match="adam_epsilon"),
+        checkpoint_trial(trainer, Policy(), expected_batches=1),
+    ):
+        pytest.fail("Invalid epsilon accepted")
