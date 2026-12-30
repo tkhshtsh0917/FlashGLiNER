@@ -232,3 +232,34 @@ if gliner2.__version__ in ("2.2.0", "2.2.2"):
         shifted_loss, shifted_grad = evaluate(patched, 5, [3, 5])
         assert not same_bits(loss, shifted_loss)
         assert not same_bits(grad, shifted_grad)
+
+
+@pytest.mark.parametrize(
+    "failure", [torch.cuda.OutOfMemoryError, RuntimeError, NotImplementedError]
+)
+def test_static_indices_retry_only_unsupported_operations(monkeypatch, failure):
+    err = failure("injected failure")
+    retries = []
+    original = torch.nonzero
+
+    def reject(*args, **kwargs):
+        raise err
+
+    def retry(*args, **kwargs):
+        retries.append(1)
+        return original(*args, **kwargs)
+
+    mask = torch.tensor([True, False, True])
+    monkeypatch.setattr(torch, "nonzero_static", reject)
+    monkeypatch.setattr(torch, "nonzero", retry)
+    fast_records.apply()
+    try:
+        if failure is NotImplementedError:
+            assert fast_records._keep_indices(mask, 2).tolist() == [0, 2]
+            assert retries == [1]
+        else:
+            with pytest.raises(failure) as caught:
+                fast_records._keep_indices(mask, 2)
+            assert caught.value is err and not retries
+    finally:
+        fast_records.revert()

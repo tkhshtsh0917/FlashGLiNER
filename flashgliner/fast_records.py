@@ -100,10 +100,9 @@ def _keep_indices(mask: torch.Tensor, n: int) -> torch.Tensor:
     """Use the known output size to avoid reading the count from the device."""
     try:
         return torch.nonzero_static(mask, size=n).flatten()
-    except (
-        RuntimeError,
-        NotImplementedError,
-    ):  # Use the original operation on unsupported backends.
+    except NotImplementedError:
+        # Only an unsupported operation warrants a retry. Propagate OOMs
+        # and device failures to the caller without another allocation.
         return torch.nonzero(mask, as_tuple=False).flatten()
 
 
