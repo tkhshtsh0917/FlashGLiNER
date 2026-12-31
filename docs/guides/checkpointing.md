@@ -114,8 +114,11 @@ If the model object changes, start a new trial.
 For one CPU update, start in the [offline environment](#run-the-offline-checks)
 with a local 25-layer checkpoint directory `folder` and 32 compatible
 examples in `train_data`. Keep CUDA hidden in the process that runs the
-example. Supply any tokenizer or word splitter arguments your checkpoint
-requires when loading it. This example discards the temporary training output.
+example. GLiNER2 2.2.2 loads the saved tokenizer and rejects `tokenizer=`.
+The example uses the default word splitter. If you trained with a custom
+splitter, pass it as `word_splitter=` to `AutoExtractor.from_pretrained`
+[every time you reload the model](#what-a-restart-test-covers).
+This example discards the temporary training output.
 
 ```python
 from pathlib import Path
@@ -295,11 +298,18 @@ applicable. Without metadata, training validation can infer a Record spec
 while evaluation produces none. The trial preserves this upstream behavior.
 Check both paths before interpreting the comparison.
 
-Use either `head` and `tail` or a set of custom role names for each
-relation. Mixing them can silently drop an endpoint during conversion.
-The trial checks for mixed roles before serializing `InputExample` objects,
-during raw validation and during supervised collation. Within a row, all
-occurrences of the same relation must have the same set of roles.
+Use the same role names for every occurrence of a relation within a row.
+Choose either `head` and `tail` or a consistent pair of custom names.
+For example, if one `sells` pair uses `head` and `tail` and the next uses
+`seller` and `product`, GLiNER2 can silently drop the second pair.
+
+**Pass a dictionary as `output` for training and supervised evaluation.**
+If you use a GLiNER2 `Schema` builder, call `build()` first and inspect the
+resulting dictionary. The trial checks dictionaries during training
+validation and supervised collation. A builder passed directly to the
+collator can bypass the role check because GLiNER2 resolves it later.
+For `InputExample` objects, the trial also checks for reserved roles
+that serialization would drop.
 
 **Keep role order consistent.** The check compares sets of role names.
 With training validation enabled, GLiNER2 2.2.2 can normalize a raw
@@ -339,10 +349,22 @@ same Record type. GLiNER2 can merge these records before building targets.
 The trial rejects the ambiguity in either order when the field survives
 augmentation.
 
-The alignment check excludes lists that mix empty and explicit values,
-tasks removed by augmentation, prebuilt batches and intentionally truncated
-rows. The entity budget applies only to `entities` and cannot waive these
-failures.
+**Check lists of choices before collation.** The alignment check skips
+ordinary text lists that mix empty and explicit values. In a choice field,
+GLiNER2 converts each list item to a selection string first. Both
+`[null, "tea"]` and `["", "tea"]` can stop training or supervised evaluation
+with `Unaligned explicit value in json_structures`. If the empty item means
+no selection, supply `["tea"]`. Use `[]` when nothing was selected. Preserve
+the string `"None"` when it is an actual label.
+
+An omitted key can still produce a positive target. In a GLiNER2 2.2.2
+example with two Records sharing the choices `["food", "none"]`, omitting
+`type` from the second Record selected `"none"` without an error. Supplying
+`"type": []` kept that field empty in both training and evaluation.
+
+The alignment check also skips tasks removed by augmentation, prebuilt
+batches and intentionally truncated rows. The entity budget applies only
+to `entities` and cannot waive Record or relation alignment failures.
 
 Check the meaning of the resolved spans separately. A match in the
 choice prefix can be valid for a selection field but incorrect for an
@@ -569,14 +591,16 @@ can occur after weights have changed.
 
 ## Run the offline checks
 
-Follow the [CPU setup](../install.md#development-checkout) in the 0.2.0
-checkout or extracted source distribution. After installing dependencies,
-keep the following settings in the shell where you run the tests and examples.
+Install FlashGLiNER and pytest in the same virtual environment using the
+[CPU setup](../install.md#development-checkout). Run the tests from the
+matching 0.2.0 checkout or extracted source distribution. The `-I` flag
+keeps the current directory off Python's initial import path so the tests
+use the installed package. Keep these shell settings for the examples.
 
 ```sh
 export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
 export TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-python -m pytest -q -W error tests/checkpointing
+python -I -m pytest -q -W error tests/checkpointing
 ```
 
 The tests build a 25-layer ModernBERT model with hidden size 16, a local
@@ -599,12 +623,29 @@ separately from optimizer updates. The instrumentation affects timing.
 
 ## What a restart test covers
 
-The 12-update test compares inputs, targets, proposals, losses, gradients,
-weights, optimizer, scheduler and random state. It writes training state after
-updates two and three, on either side of a change from 14 to 25 layers.
-Each restart builds a new trainer and replays the remaining synthetic inputs.
-The test saves its own sampler, progress and random states. The upstream
-weight file alone does not restore this training run.
+**Resuming training.** The 12-update CPU test restarts AUTO in two separate
+runs. One resumes after update 2, immediately before the switch from 14 to
+25 checkpointed layers. The other resumes after update 3, immediately after
+that same switch. Each run restores the model, optimizer, scheduler, sampler,
+training progress and random states in a fresh trainer. It replays the
+remaining synthetic inputs and compares inputs, targets, proposals, losses,
+gradients and training state with an uninterrupted run.
+
+**Reloading weights for evaluation.** A separate CPU test reuses a batch
+prepared before saving. It restores the boundary head's consistency,
+gold injection and soft IoU settings separately, then compares losses and
+candidates. This test does not repeat word splitting or target construction.
+The weight file alone cannot restore the optimizer, sampler or random states.
+
+**When starting from raw text**, keep the original word splitter, dictionary
+version and settings. In GLiNER2 2.2.2, `trainer.load_checkpoint(path)` can
+leave the trainer using its previous processor while the new model uses
+the default splitter. Load a fresh model with
+`AutoExtractor.from_pretrained(str(folder), word_splitter=splitter)` and create
+a new trainer. Collate the same raw examples again with the same sampling
+settings and random state. Compare token IDs, word positions, masks and
+targets before resuming. A change in Japanese word boundaries, for example,
+can prevent a labeled mention from aligning.
 
 After an interrupted backward pass, the guard removes its hooks and restores
 the flags it owns. Partial gradients may remain. Discard them and restore

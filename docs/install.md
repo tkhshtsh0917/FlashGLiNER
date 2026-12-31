@@ -107,7 +107,7 @@ export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
 export TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pip install ".[train]" "gliner2==2.2.2" "torch==2.14.1" "transformers==5.20.2" "pytest==9.2.0"
 python -m pip check
-python -m pytest -q -W error tests/checkpointing
+python -I -m pytest -q -W error tests/checkpointing
 ```
 
 **CUDA trial.** Use a separate shell and environment with one visible

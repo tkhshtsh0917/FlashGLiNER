@@ -85,7 +85,11 @@ FlashGLiNER never selects a backend automatically. For a [correctness comparison
 
 ## Use FlashAttention 2 with ModernBERT
 
-Install the [`fa2` extra](../install.md#optional-attention-backends) on a compatible CUDA system. For a local **ModernBERT** checkpoint, set the attention implementation on the GLiNER2 configuration. The `folder` below must point to your ModernBERT checkpoint. Keep any custom tokenizer or word splitter arguments your model requires.
+Install the [`fa2` extra](../install.md#optional-attention-backends) on a compatible CUDA system. For a local **ModernBERT** checkpoint, set the attention implementation on the GLiNER2 configuration. The `folder` below must point to your ModernBERT checkpoint.
+
+GLiNER2 2.2.2 loads the saved tokenizer and rejects `tokenizer=` in
+`AutoExtractor.from_pretrained`. If you use a custom word splitter, pass it as
+`word_splitter=` on every load and [verify the resulting word boundaries](checkpointing.md#what-a-restart-test-covers).
 
 ```python
 from pathlib import Path

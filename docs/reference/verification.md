@@ -4,7 +4,7 @@ The CPU suite uses synthetic inputs, small Record heads and the upstream boundar
 
 ## Run the checks
 
-Use Python 3.12 and a separate environment for each GLiNER2 version. The wheel matrix also includes Python 3.11 with GLiNER2 2.2.2. From the project root, choose one of `2.1.0`, `2.2.0` or `2.2.2`.
+Use Python 3.12 and a separate environment for each GLiNER2 version. The wheel matrix also includes Python 3.11 with GLiNER2 2.2.2. From the root of a Git checkout, choose one of `2.1.0`, `2.2.0` or `2.2.2`. To check an installed wheel with tests from a source distribution, follow the [offline trial instructions](../guides/checkpointing.md#run-the-offline-checks).
 
 ```bash
 version=2.2.2
@@ -26,9 +26,11 @@ The checks cover the following cases.
 
 The [checkpointing trial](../guides/checkpointing.md) runs only in the
 pinned 2.2.2 test environment. Both Python versions exercise continuous
-updates, restarts at two mode boundaries, weight reload, interruption and
-restoration. The suite also injects errors during forward, backward, the
-optimizer step and evaluation. Those tests exercise cleanup and accounting
+updates, interruption and restoration. The AUTO test resumes after updates
+2 and 3, just before and just after the same switch from 14 to 25 checkpointed
+layers. The separate [weight reload test](../guides/checkpointing.md#what-a-restart-test-covers)
+uses a batch prepared before saving. The suite injects errors during forward,
+backward, the optimizer step and evaluation. Those tests exercise cleanup and accounting
 on CPU. Regression tests cover a second trainer attached to the same model,
 missing and detached losses, a zero loss with a valid backward path and
 target capacity overflow. They cannot establish GPU memory capacity or speed.
