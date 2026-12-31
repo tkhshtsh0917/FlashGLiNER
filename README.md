@@ -7,7 +7,7 @@ checkpoint, tokenizer, schema and attention backend.
 
 [Documentation](https://tkhshtsh0917.github.io/FlashGLiNER/) ·
 [Installation](https://tkhshtsh0917.github.io/FlashGLiNER/install.html) ·
-[Release notes](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0)
+[Release notes](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.2.0)
 
 | Checkpoint | What FlashGLiNER can accelerate |
 | --- | --- |
@@ -18,22 +18,20 @@ checkpoint, tokenizer, schema and attention backend.
 Entity-only requests do not use these optimizations. Keep the checkpoint's
 candidate pool. Changing it can change predictions.
 
-**Release candidate 0.2.0rc1.** To try [adaptive activation
-checkpointing](docs/guides/checkpointing.md) with a 25-layer ModernBERT
-encoder and GLiNER2 2.2.2, follow the [candidate setup](docs/install.md#release-candidate).
-You opt in for one trainer and supply the batch limits. The stable v0.1.0
-packages below cover Record training and extraction.
+**New in 0.2.0.** If you train a 25-layer ModernBERT encoder with
+full activation checkpointing, you can [try recomputing fewer layers
+on smaller batches](docs/guides/checkpointing.md). This experimental
+feature requires a `per_query` boundary model and a
+[dedicated environment](docs/install.md#checkpointing-trials) with
+GLiNER2 2.2.2 and PyTorch 2.14.1. Use complete 32-row training batches.
+You opt in for one trainer and supply the batch limits. With no limits,
+all 25 layers stay checkpointed.
 
-From an extracted source archive or checkout, install PyTorch first, then
-run `python -m pip install ".[train]"`. Record training and inference support
-GLiNER2 2.1.0, 2.2.0 and 2.2.2. Only the checkpointing trials require the
-pinned stack, including GLiNER2 2.2.2 and PyTorch 2.14.1. The source archive
-includes the tests. Use the matching checkout for the linked guides.
+## Install v0.2.0
 
-## Install v0.1.0
-
-Use Python 3.11 or later and GLiNER2 **2.1.0, 2.2.0 or 2.2.2**. The examples
-use Python 3.12. In a fresh environment, install [PyTorch for your device](https://pytorch.org/get-started/locally/)
+For inference and Record training, use Python 3.11 or later and
+GLiNER2 **2.1.0, 2.2.0 or 2.2.2**. The examples use Python 3.12.
+In a fresh environment, install [PyTorch for your device](https://pytorch.org/get-started/locally/)
 first. FlashGLiNER already requests `gliner2[local]`.
 
 **Using an existing environment or Colab?** Omit the example pin
@@ -42,17 +40,17 @@ command with `--dry-run` and check for changes to GLiNER2, PyTorch and
 Transformers before installing.
 
 Choose one command to install the wheel from
-[GitHub Releases](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0).
+[GitHub Releases](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.2.0).
 
 ```bash
 # Inference
-python -m pip install "https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+python -m pip install "https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.2.0/flashgliner-0.2.0-py3-none-any.whl" "gliner2==2.2.2"
 
 # Inference and training
-python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.2.0/flashgliner-0.2.0-py3-none-any.whl" "gliner2==2.2.2"
 
 # ModernBERT training with FlashAttention 2 via Hugging Face Kernels
-python -m pip install "flashgliner[train,fa2] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+python -m pip install "flashgliner[train,fa2] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.2.0/flashgliner-0.2.0-py3-none-any.whl" "gliner2==2.2.2"
 ```
 
 For DeBERTa inference, replace `train,fa2` in the last command with
@@ -138,6 +136,8 @@ switching from a standalone notebook copy. The
 
 The full source checkout includes the guides and development scripts.
 The Python source distribution includes the package and CPU tests.
+To install from either source tree, install PyTorch first, then run
+`python -m pip install ".[train]"` from the directory with `pyproject.toml`.
 
 - Follow the [CPU test setup](docs/reference/verification.md#run-the-checks) to pin dependencies and hide CUDA devices before starting pytest.
 - Run `mise run build` to build the source distribution and wheel and check their contents.

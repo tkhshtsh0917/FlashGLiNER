@@ -2,15 +2,16 @@
 
 FlashGLiNER requires Python 3.11 or newer. The examples use Python 3.12. The base package requests `gliner2[local]` and works without extra CUDA extensions.
 
-The GitHub release commands install stable v0.1.0. For adaptive activation
-checkpointing, use the [release candidate](#release-candidate).
+For inference or Record training, follow the general instructions below.
+For adaptive activation checkpointing, start with the
+[trial requirements](#checkpointing-trials) before choosing dependencies.
 
 ## Choose your environment
 
 **Existing environment or Colab.** If GLiNER2 **2.1.0, 2.2.0 or 2.2.2** is already installed, you can omit the example pin `"gliner2==2.2.2"`. Preview your chosen install command with `--dry-run`. For example, to add the training and FA2 dependencies, start with the following check.
 
 ```bash
-python -m pip install --dry-run "flashgliner[train,fa2] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl"
+python -m pip install --dry-run "flashgliner[train,fa2] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.2.0/flashgliner-0.2.0-py3-none-any.whl"
 ```
 
 Review proposed changes to GLiNER2, PyTorch and Transformers. If the resolver would replace a version you need, try a separate environment. Remove `--dry-run` only once you are happy with the proposed changes.
@@ -26,22 +27,22 @@ Install the [PyTorch build for your device](https://pytorch.org/get-started/loca
 
 ## From GitHub Releases
 
-Install the [v0.1.0 release](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0) wheel directly. Choose one command.
+Install the [v0.2.0 release](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.2.0) wheel directly. Choose one command.
 
 ```bash
 # Inference
-python -m pip install "https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+python -m pip install "https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.2.0/flashgliner-0.2.0-py3-none-any.whl" "gliner2==2.2.2"
 
 # Inference and training
-python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.1.0/flashgliner-0.1.0-py3-none-any.whl" "gliner2==2.2.2"
+python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/FlashGLiNER/releases/download/v0.2.0/flashgliner-0.2.0-py3-none-any.whl" "gliner2==2.2.2"
 ```
 
 For an [optional attention backend](#optional-attention-backends), replace `train` inside the brackets with an extra name or a combination such as `train,fa2`.
-To verify downloads manually, save the wheel and `SHA256SUMS` from the same release. Compare the output of `shasum -a 256 flashgliner-0.1.0-py3-none-any.whl` with the wheel entry in that file.
+To verify downloads manually, save the wheel and `SHA256SUMS` from the same release. Compare the output of `shasum -a 256 flashgliner-0.2.0-py3-none-any.whl` with the wheel entry in that file.
 
 ## From the source directory
 
-Unpack the [v0.1.0 source archive](https://github.com/tkhshtsh0917/FlashGLiNER/archive/refs/tags/v0.1.0.zip) and open the directory containing `pyproject.toml`. Choose one command for your workload. For optional attention backends, use the corresponding command in the next section.
+Unpack the [v0.2.0 source archive](https://github.com/tkhshtsh0917/FlashGLiNER/archive/refs/tags/v0.2.0.zip) and open the directory containing `pyproject.toml`. Choose one command for your workload. For optional attention backends, use the corresponding command in the next section.
 
 ```bash
 # Inference
@@ -68,31 +69,32 @@ On macOS, start with the base package or `.[train]`. The `flashdeberta` extra de
 
 The `fa2` extra requests `transformers[kernels]` and Hugging Face `kernels`. It does not build or install `flash-attn`. The first use can download executable code from the Hub. For offline runs, [test the cached kernel in a separate process](guides/compatibility.md#check-offline-execution). We observed an eager fallback on one of the two tested stacks. Some Transformers versions already depend on `kernels`, so its presence alone does not tell you which backend ran.
 
-## Release candidate
+## Checkpointing trials
 
-Use a fresh Python 3.11 or 3.12 environment for each target. Checkpointing
-trials require specific versions of GLiNER2, PyTorch and Transformers.
-Keep v0.1.0 in a separate environment for comparisons.
+Use a separate Python 3.11 or 3.12 environment for each target. Both
+trials require GLiNER2 2.2.2 and the matching PyTorch 2.14.1 build.
+The CPU and CUDA environments use different Transformers versions.
+If you compare against v0.1.0, keep it in another environment.
 
-If you have the local **0.2.0rc1** wheel, verify its SHA-256 against the
-build manifest. For CPU verification, install the CPU build of PyTorch
-2.14.1 first, then run these commands in the directory containing the wheel.
+Download the wheel and `SHA256SUMS` from [GitHub Releases](#from-github-releases)
+and verify the checksum. For CPU verification, install the CPU build of
+PyTorch 2.14.1 first. Run these commands in the wheel directory.
 
 ```sh
-python -m pip install "./flashgliner-0.2.0rc1-py3-none-any.whl[train]" "gliner2==2.2.2" "torch==2.14.1" "transformers==5.20.2"
+python -m pip install "./flashgliner-0.2.0-py3-none-any.whl[train]" "gliner2==2.2.2" "torch==2.14.1" "transformers==5.20.2"
 python -m pip check
 python -c 'from importlib.metadata import version; print(version("flashgliner"))'
 ```
 
-Expect `0.2.0rc1`. The [offline tests](guides/checkpointing.md#run-the-offline-checks)
-require the matching source distribution or checkout. For a CUDA trial,
-follow the separate setup below and replace `.[train,fa2]` in the preview
-command with `./flashgliner-0.2.0rc1-py3-none-any.whl[train,fa2]` when
-installing from the wheel directory.
+Expect `0.2.0`. The [offline tests](guides/checkpointing.md#run-the-offline-checks)
+also require the matching source distribution or checkout and pytest.
+For a CUDA trial, use the [CUDA setup below](#development-checkout).
+When installing from the wheel directory, replace `.[train,fa2]` in the
+preview command with `./flashgliner-0.2.0-py3-none-any.whl[train,fa2]`.
 
 ## Development checkout
 
-For a source install, use the 0.2.0rc1 checkout or extracted source
+For a source install, use the 0.2.0 checkout or extracted source
 distribution. Run the commands from the directory containing `pyproject.toml`.
 
 **CPU verification.** Install the CPU build of PyTorch 2.14.1 for your

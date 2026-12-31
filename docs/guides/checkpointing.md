@@ -1,10 +1,10 @@
 # Verify selective checkpointing
 
-!!! warning "Experimental in 0.2.0rc1"
-    Start with the [release candidate](../install.md#release-candidate).
-    The trial requires GLiNER2 2.2.2 and PyTorch 2.14.1. No memory limits
-    ship with the package. Qualification on the target 40 GB device is pending.
-    Installing the package leaves training unchanged.
+!!! warning "Experimental in 0.2.0"
+    Follow the [trial setup](../install.md#checkpointing-trials) for
+    GLiNER2 2.2.2 and PyTorch 2.14.1. Installing FlashGLiNER leaves training
+    unchanged. Measure safe limits on your own hardware before enabling
+    adaptive selection. The package ships without preset limits.
 
 Activation checkpointing trades computation for memory. A checkpointed layer
 discards intermediate activations and recomputes them during the backward pass.
@@ -449,7 +449,9 @@ default can silently drop the shorter mention.
 
 Here `pairs` contains the original `(text, schema)` pairs for one batch.
 Run this example between training steps. It restores the model's previous
-mode even if evaluation raises an exception.
+mode even if evaluation raises an exception. We checked this manual example
+against the trainer's evaluation loop on CPU. The CUDA autocast branch
+of this example remains unverified.
 
 ```python
 import torch
@@ -567,7 +569,7 @@ can occur after weights have changed.
 
 ## Run the offline checks
 
-Follow the [CPU setup](../install.md#development-checkout) in the 0.2.0rc1
+Follow the [CPU setup](../install.md#development-checkout) in the 0.2.0
 checkout or extracted source distribution. After installing dependencies,
 keep the following settings in the shell where you run the tests and examples.
 

@@ -237,7 +237,7 @@ With uv available, run the following in a checkout. The build script stages an e
 
 ```bash
 python scripts/build_dist.py
-python -m pip install --force-reinstall --no-deps dist/flashgliner-0.2.0rc1-py3-none-any.whl
+python -m pip install --force-reinstall --no-deps dist/flashgliner-0.2.0-py3-none-any.whl
 python scripts/test_wheel.py "$version"
 ```
 
@@ -255,7 +255,7 @@ paths below with the exact files. The script accepts identical inputs.
 
 ```sh
 base=/path/to/baseline/flashgliner-0.1.0-py3-none-any.whl
-trial=/path/to/candidate/flashgliner-0.2.0rc1-py3-none-any.whl
+trial=/path/to/candidate/flashgliner-0.2.0-py3-none-any.whl
 shasum -a 256 "$base" "$trial"
 python scripts/compare_wheels.py "$base" "$trial"
 ```

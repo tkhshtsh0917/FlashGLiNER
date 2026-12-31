@@ -11,7 +11,7 @@ Reduce repeated reads from the GPU when training with Records or extracting rela
 
 [Install FlashGLiNER](install.md){ .md-button }
 
-[Release notes and downloads](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.1.0)
+[Release notes and downloads](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.2.0)
 
 </div>
 
@@ -22,7 +22,7 @@ Reduce repeated reads from the GPU when training with Records or extracting rela
 | Check a checkpoint or choose an encoder backend | [Models and attention](guides/compatibility.md) | Boundary and Span compatibility |
 | Extract relations or structured fields | [Inference context](guides/inference.md) | One idle boundary extractor |
 | Train on examples with Records | [Record patch](guides/training.md) | All Record heads in one process |
-| Experiment with activation checkpointing | [Compare recomputation modes](guides/checkpointing.md) | [0.2.0rc1](install.md#release-candidate), one 25-layer ModernBERT trainer |
+| Experiment with activation checkpointing | [Compare recomputation modes](guides/checkpointing.md) | [Trial setup](install.md#checkpointing-trials) for one 25-layer ModernBERT trainer |
 | Check an existing integration | [Verification](reference/verification.md) | CPU regression tests and A100 inference checks |
 
 If you only extract entities, the relation and Record optimizations have no work to do. Start with a small set of representative requests to check whether the paths run.
