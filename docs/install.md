@@ -71,13 +71,15 @@ The `fa2` extra requests `transformers[kernels]` and Hugging Face `kernels`. It 
 
 ## Checkpointing trials
 
-Use a separate Python 3.11 or 3.12 environment for each target. Both
+Use a fresh Python 3.11 or 3.12 virtual environment for each target. Both
 trials require GLiNER2 2.2.2 and the matching PyTorch 2.14.1 build.
 The CPU and CUDA environments use different Transformers versions.
 If you compare against v0.1.0, keep it in another environment.
 
 Download the wheel and `SHA256SUMS` from [GitHub Releases](#from-github-releases)
-and verify the checksum. For CPU verification, install the CPU build of
+and verify the checksum. If another build of FlashGLiNER 0.2.0 is already
+installed, pip may skip the release wheel even if you specify its path.
+For CPU verification, install the CPU build of
 PyTorch 2.14.1 first. Run these commands in the wheel directory.
 
 ```sh
@@ -86,8 +88,12 @@ python -m pip check
 python -c 'from importlib.metadata import version; print(version("flashgliner"))'
 ```
 
-Expect `0.2.0`. The [offline tests](guides/checkpointing.md#run-the-offline-checks)
-also require the matching source distribution or checkout and pytest.
+Expect `0.2.0`. To check this wheel, install `pytest==9.2.0` in the same
+environment. Use the matching checkout or unpack the 0.2.0 source
+distribution **only for its tests**. Installing `.` would replace the wheel.
+Choose the [full CPU suite](reference/verification.md#run-the-checks)
+or the [checkpointing subset](guides/checkpointing.md#run-the-offline-checks).
+
 For a CUDA trial, use the [CUDA setup below](#development-checkout).
 When installing from the wheel directory, replace `.[train,fa2]` in the
 preview command with `./flashgliner-0.2.0-py3-none-any.whl[train,fa2]`.
@@ -105,6 +111,7 @@ terminal session.
 ```sh
 export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
 export TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+unset PYTEST_ADDOPTS PYTEST_PLUGINS
 python -m pip install ".[train]" "gliner2==2.2.2" "torch==2.14.1" "transformers==5.20.2" "pytest==9.2.0"
 python -m pip check
 python -I -m pytest -q -W error tests/checkpointing

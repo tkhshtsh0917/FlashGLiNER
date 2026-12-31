@@ -304,17 +304,28 @@ For example, if one `sells` pair uses `head` and `tail` and the next uses
 `seller` and `product`, GLiNER2 can silently drop the second pair.
 
 **Pass a dictionary as `output` for training and supervised evaluation.**
-If you use a GLiNER2 `Schema` builder, call `build()` first and inspect the
-resulting dictionary. The trial checks dictionaries during training
-validation and supervised collation. A builder passed directly to the
-collator can bypass the role check because GLiNER2 resolves it later.
-For `InputExample` objects, the trial also checks for reserved roles
-that serialization would drop.
+In GLiNER2 2.2.2, `Schema.relations()` creates empty `head` and `tail`
+placeholders even if you pass endpoint values in its configuration.
+Call `build()` on a fresh `Schema` for each row. If you reuse a builder,
+deep-copy the result of `build()` before editing it. A shallow copy shares
+the `relations` list, so edits to one row can change earlier rows.
+
+Fill in the gold endpoints for each positive relation.
+For example, the entry for “North sells tea” should be
+`{"sells": {"head": "North", "tail": "tea"}}`. Empty endpoints can pass
+the role check and produce no positive pairs.
+
+The trial checks dictionaries during training validation and supervised
+collation. An unbuilt `Schema` can bypass the role check in evaluation
+or when training with `validate_data=False`, because GLiNER2 resolves the
+builder after that check. For `InputExample` objects, the trial also checks
+for reserved roles that serialization would drop.
 
 **Keep role order consistent.** The check compares sets of role names.
 With training validation enabled, GLiNER2 2.2.2 can normalize a raw
 `tail`, `head` pair to `head`, `tail` during training and preserve the
 original order during evaluation. Write `head` first and `tail` second.
+For custom roles, keep the keys in the same order across examples.
 Compare ordered endpoint coordinates in the collated targets with the
 intended direction. Reversed pairs can have identical edge counts.
 
@@ -349,13 +360,22 @@ same Record type. GLiNER2 can merge these records before building targets.
 The trial rejects the ambiguity in either order when the field survives
 augmentation.
 
-**Check lists of choices before collation.** The alignment check skips
-ordinary text lists that mix empty and explicit values. In a choice field,
-GLiNER2 converts each list item to a selection string first. Both
-`[null, "tea"]` and `["", "tea"]` can stop training or supervised evaluation
-with `Unaligned explicit value in json_structures`. If the empty item means
-no selection, supply `["tea"]`. Use `[]` when nothing was selected. Preserve
-the string `"None"` when it is an actual label.
+**Remove missing entries from choice lists before collation.** The alignment
+check skips ordinary text lists that mix empty and explicit values. In a
+choice field, GLiNER2 converts each item to a selection string first.
+Both `[null, "tea"]` and `["", "tea"]` can stop training or supervised
+evaluation with `Unaligned explicit value in json_structures`. If `"None"`
+is a choice, `[null, "tea"]` can silently select **both** `"None"` and
+`"tea"`. Keep the literal label `"None"` only when intended.
+
+Suppose the first Record declares `"type": {"value": "food", "choices": ["food", "tea"]}`.
+The declaration takes a single choice. In a second Record sharing those
+choices, use `"type": ["tea"]` if only tea was selected and the text
+contains “tea”. Training validation checks plain list entries against
+the input text, even for shared choices. A label absent from the text
+can pass evaluation but stop training. For no selection in that second
+Record, use `"type": []`. Putting `[]` inside the declaration as `value`
+fails training validation.
 
 An omitted key can still produce a positive target. In a GLiNER2 2.2.2
 example with two Records sharing the choices `["food", "none"]`, omitting
@@ -591,15 +611,24 @@ can occur after weights have changed.
 
 ## Run the offline checks
 
-Install FlashGLiNER and pytest in the same virtual environment using the
-[CPU setup](../install.md#development-checkout). Run the tests from the
-matching 0.2.0 checkout or extracted source distribution. The `-I` flag
-keeps the current directory off Python's initial import path so the tests
-use the installed package. Keep these shell settings for the examples.
+These checks cover **checkpointing only** and require GLiNER2 2.2.2.
+For the [full CPU suite](../reference/verification.md#run-the-checks),
+use the instructions for your GLiNER2 version.
+
+- **Release wheel.** Follow the [CPU wheel setup](../install.md#checkpointing-trials).
+  In that same environment, run `python -m pip install "pytest==9.2.0"`.
+  Skip the source install. Installing `.[train]` would replace the wheel.
+- **Source build.** Follow the [CPU checkout setup](../install.md#development-checkout).
+  It includes pytest and runs the same checks.
+
+Run from the matching 0.2.0 checkout or extracted source distribution.
+The `-I` flag keeps the current directory off Python's initial import path
+and ignores `PYTHONPATH`. Keep these shell settings for the CPU examples.
 
 ```sh
 export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
 export TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+unset PYTEST_ADDOPTS PYTEST_PLUGINS
 python -I -m pytest -q -W error tests/checkpointing
 ```
 
@@ -634,7 +663,8 @@ gradients and training state with an uninterrupted run.
 **Reloading weights for evaluation.** A separate CPU test reuses a batch
 prepared before saving. It restores the boundary head's consistency,
 gold injection and soft IoU settings separately, then compares losses and
-candidates. This test does not repeat word splitting or target construction.
+candidates. The test reuses the collator's targets without splitting the
+text again. The model still builds dense boundary targets during evaluation.
 The weight file alone cannot restore the optimizer, sampler or random states.
 
 **When starting from raw text**, keep the original word splitter, dictionary
@@ -646,6 +676,11 @@ a new trainer. Collate the same raw examples again with the same sampling
 settings and random state. Compare token IDs, word positions, masks and
 targets before resuming. A change in Japanese word boundaries, for example,
 can prevent a labeled mention from aligning.
+
+**Run this comparison in a separate process** or restore the saved sampler
+and random states again after the check. Training collation consumes
+randomness. Preparing an extra batch can change the next update even if
+the row order stays the same.
 
 After an interrupted backward pass, the guard removes its hooks and restores
 the flags it owns. Partial gradients may remain. Discard them and restore

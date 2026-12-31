@@ -4,14 +4,51 @@ The CPU suite uses synthetic inputs, small Record heads and the upstream boundar
 
 ## Run the checks
 
-Use Python 3.12 and a separate environment for each GLiNER2 version. The wheel matrix also includes Python 3.11 with GLiNER2 2.2.2. From the root of a Git checkout, choose one of `2.1.0`, `2.2.0` or `2.2.2`. To check an installed wheel with tests from a source distribution, follow the [offline trial instructions](../guides/checkpointing.md#run-the-offline-checks).
+Use Python 3.12 and a separate environment for each GLiNER2 version.
+The wheel matrix also includes Python 3.11 with GLiNER2 2.2.2.
+Set `version` to `2.1.0`, `2.2.0` or `2.2.2` and keep the same shell
+for setup and testing.
 
 ```bash
 version=2.2.2
+export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+export TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+unset PYTEST_ADDOPTS PYTEST_PLUGINS
+```
+
+**Choose one installation path.** Run the full suite by passing `tests`.
+Pytest then collects the checkpointing tests only for GLiNER2 2.2.2.
+Selecting `tests/checkpointing` directly skips the core tests and bypasses
+the version check during collection.
+
+**Release wheel.** If you already followed the
+[CPU wheel setup](../install.md#checkpointing-trials) for 2.2.2, keep that
+environment, run `python -m pip install "pytest==9.2.0"` and skip the
+install command below.
+
+Otherwise, start with a fresh virtual environment. If another build of
+FlashGLiNER 0.2.0 is already installed, pip may keep it. Run this command
+in the directory containing the verified release wheel.
+
+```bash
+python -m pip install "./flashgliner-0.2.0-py3-none-any.whl[train]" "gliner2==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
+```
+
+In the same environment, change to the root of the extracted 0.2.0 source
+distribution or matching checkout. Do not install `.` from that directory.
+Run the tests against the installed package in isolated Python.
+
+```bash
+python -I -m pytest -q -W error tests
+```
+
+**Working tree.** To test the source files directly, run these commands
+from the root of a Git checkout. To build and verify a local wheel from
+that checkout, see [Test a wheel](#test-a-wheel).
+
+```bash
 python -m pip install "gliner2[local,train]==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
-CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 \
-  TOKENIZERS_PARALLELISM=false PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-  python -m pytest -q -W error tests
+python -m pytest -q -W error tests
 ```
 
 The checks cover the following cases.
