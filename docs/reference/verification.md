@@ -155,6 +155,101 @@ cannot establish that coverage.
    each training fault and for a nonfinite clipping norm followed by a
    finite update.
 
+## Activation checkpointing on a 40 GB A100
+
+### Workload and controls
+
+We trained a 25-layer ModernBERT 310M encoder on synthetic Japanese inputs with the Record patch enabled in all three configurations. Each update used one batch of 32 examples. We used a single A100-SXM4-40GB, GLiNER2 2.2.2, PyTorch 2.14.1+cu130, Transformers 5.22.1, kernels 0.17.3, FlashAttention 2 and BF16 autocast with FP32 weights. The run used Python 3.12.3, NVIDIA driver 580.82.07 and the native allocator with expandable segments enabled.
+
+The benchmark uses SudachiPy 0.7.0 with the core dictionary (20261015) and split mode C. For each batch, AUTO checks four upper bounds together. These values apply only to this experiment. FlashGLiNER ships without preset limits.
+
+| Checkpointed layers | Padded token slots | Valid tokens | Padded word width | Valid words |
+| --- | --- | --- | --- | --- |
+| 0 | 21,792 | 8,911 | 485 | 3,331 |
+| 14 | 47,424 | 33,276 | 1,082 | 26,571 |
+
+AUTO tries zero layers first, then 14. It uses 25 if neither row fits. Full uses v0.1.0. Fixed and AUTO use v0.2.0. Comparing Fixed with AUTO isolates the checkpoint policy. Comparisons with Full include the version change. These measurements cover the synthetic workload only. They cannot establish annotation quality or end-to-end performance on a production dataset.
+
+### Peak memory and deterministic checks
+
+Each memory run includes 115 updates and two passes over heavy inputs. The last two columns report reserved memory growth on the repeat pass and after evaluation, saving and restart. All values are in GiB.
+
+| Configuration | Peak allocated | Peak reserved | Repeat growth | After events |
+| --- | --- | --- | --- | --- |
+| Full (25) | 10.3933 | 11.4453 | 0 | 0 |
+| Fixed (14) | 30.4105 | 31.125 | 0 | 0 |
+| AUTO | 27.6646 | 28.4102 | 0 | 0 |
+
+All 1,300 planned fingerprint comparisons matched bit for bit in deterministic mode. The checks covered losses, gradients, updated weights and optimizer state. Full repeats the baseline. Fixed and AUTO process the same 12 batches in the switching test. Fixed keeps 14 layers throughout. AUTO follows the sequence 0, 14, 25, 25, 14, 0 twice.
+
+The reload check compares each run with itself before and after restoring the saved training state. It compares two fingerprints, one for the training state and one for the evaluation losses and candidates on the same prepared batch. The resume checks compare subsequent updates with the uninterrupted baseline.
+
+| Configuration | Check | Matched / planned |
+| --- | --- | --- |
+| Full (25) | Repeated baseline | 272/272 |
+| Fixed (14) | Fixed batches and consecutive updates | 176/176 |
+| Fixed (14) | Switching test inputs at a constant 14 layers | 96/96 |
+| Fixed (14) | Training state reload and evaluation | 2/2 |
+| Fixed (14) | Resume after update 2 | 80/80 |
+| Fixed (14) | Resume after update 3 | 72/72 |
+| AUTO | Fixed batches and consecutive updates | 176/176 |
+| AUTO | Mode transitions | 96/96 |
+| AUTO | After exiting AUTO | 176/176 |
+| AUTO | Training state reload and evaluation | 2/2 |
+| AUTO | Resume after update 2 | 80/80 |
+| AUTO | Resume after update 3 | 72/72 |
+
+### Update time
+
+We timed training in nondeterministic mode. After five warmup updates, we synchronized the GPU, started the clock before collation and synchronized again after the last update. Each timed block includes fresh collation. The four paired blocks per configuration exclude the extra baseline controls used to measure drift. The second seed reverses the block order. We measured drift as the slowest of four extra baseline blocks divided by the fastest, minus one. The protocol allows one extension from 80 to 160 timed updates if baseline drift exceeds 3%.
+
+| Seed | Timed updates per block | Initial drift | Selected drift | Full (25) (ms/update) | Fixed (14) (ms/update) | AUTO (ms/update) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 42 | 80 | 0.50% | 0.50% | 502.88 | 469.69 | 391.05 |
+| 142 | 80 | 1.72% | 1.72% | 501.91 | 466.88 | 388.20 |
+
+Times are medians of block averages. Time saved is 1 − candidate time / reference time. The total uses the sums of the same four blocks. A win means the candidate took less time.
+
+| Seed | Comparison | Median time saved | Total time saved | Wins |
+| --- | --- | --- | --- | --- |
+| 42 | AUTO vs Full (25) | 22.24% | 22.33% | 4/4 |
+| 42 | AUTO vs Fixed (14) | 16.74% | 17.04% | 4/4 |
+| 42 | Fixed (14) vs Full (25) | 6.60% | 6.38% | 4/4 |
+| 142 | AUTO vs Full (25) | 22.66% | 22.59% | 4/4 |
+| 142 | AUTO vs Fixed (14) | 16.85% | 16.79% | 4/4 |
+| 142 | Fixed (14) vs Full (25) | 6.98% | 6.98% | 4/4 |
+
+### Measured trainer time and long-run estimate
+
+The measured mean covers two runs of 300 updates per configuration. Each includes startup, two evaluations of 3,200 rows, three saves and one separately timed eight-sentence extraction. The estimate scales the remaining training time to 44,595 updates, adds startup once, 14 evaluations of 31,035 rows and 15 saves, and excludes extraction. We measured only the 300-update runs for this comparison.
+
+| Configuration | Measured 300 updates (s) | Estimated 44,595 updates (min) |
+| --- | --- | --- |
+| Full (25) | 198.48 | 432.67 |
+| Fixed (14) | 187.68 | 406.61 |
+| AUTO | 172.64 | 368.99 |
+
+| Comparison | Measured time saved | Estimated time saved |
+| --- | --- | --- |
+| AUTO vs Full (25) | 13.02% | 14.72% |
+| AUTO vs Fixed (14) | 8.01% | 9.25% |
+| Fixed (14) vs Full (25) | 5.44% | 6.02% |
+
+### AUTO selections per block
+
+Counts are per block. The timing rows count the five warmup updates, which are excluded from elapsed time. The trainer row covers 300 training updates and excludes evaluation. A zero count means that block provides no timing evidence for that mode.
+
+| Block | 0 layers | 14 layers | 25 layers | Switches |
+| --- | --- | --- | --- | --- |
+| Seed 42 | 81 | 4 | 0 | 8 |
+| Seed 142 | 81 | 4 | 0 | 8 |
+| Trainer | 285 | 15 | 0 | 28 |
+
+
+In the 115-update memory test, AUTO selected 0, 14 and 25 layers for 14, 98 and 3 updates respectively. All 3 full-checkpoint selections followed inputs outside the limits. The deterministic switching test covered four 25-layer batches. Neither the timed blocks nor the 300-update runs selected 25 layers.
+
+We computed savings from unrounded times. The 44,595-update estimates exclude extraction and do not measure long-run memory stability.
+
 ## Japanese ModernBERT reference measurements
 
 These are earlier **A100 SXM4 80 GB** measurements with Japanese
