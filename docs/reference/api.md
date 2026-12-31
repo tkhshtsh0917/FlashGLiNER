@@ -139,8 +139,9 @@ Let errors propagate out of the context. See the
 [guarded training path](../guides/checkpointing.md#use-the-guarded-training-path).
 
 The standalone policy returns a conservative decision for malformed inputs.
-Both trial modes reject them before counting an attempt. Only measurable
-32-row training batches can proceed. During verification, the trial checks
+In both trial modes the trainer rejects them before counting an attempt.
+The trainer's backward path requires measurable 32-row training batches.
+A direct model call does not enforce that size. During verification, the trial checks
 the training loss, all non-None trainable gradients, the trainer's reported
 gradient norm, the updated trainable weights and supervised evaluation loss.
 These scans can synchronize the GPU. Timing mode omits the full gradient
@@ -170,8 +171,9 @@ Treat the counters as read-only.
 
 Both require `on_capacity_exceeded="raise"`. Leave `max_missing_entities=None`
 when `allow_invalid_samples=False`. With `True`, supply a nonnegative integer
-limit per context for missing training entity positions. Evaluation permits
-zero entity misses. These counters cover the `entities` task only.
+limit per context for missing training entity positions. Supervised
+evaluation collation inside the trial permits zero entity misses.
+These counters cover the `entities` task only.
 Separate [supervision checks](../guides/checkpointing.md#preserve-record-and-relation-targets)
 apply to relation roles, classification names and unaligned structured values.
 To accept intentional word truncation, set `allow_truncation=True`.
@@ -203,7 +205,16 @@ cannot establish that the source data was intact.
 | `prebuilt_batches` | Training batches without a matching in-context collation |
 
 Start a fresh `trainer.train()` run with all gradients set to `None`.
-The trial checks for supervision per training batch and per evaluation row.
+The trial checks supervision per training batch and per evaluation row
+collated inside the context. For [manual evaluation](../guides/checkpointing.md#check-record-and-relation-losses),
+call `ExtractorCollator` with the trainer's processor, `is_training=False`,
+`architecture="boundary"` and `build_targets=True` inside the trial.
+Match the trainer's limits and `dedupe_contained_entity_spans` setting.
+Batches prepared outside the trial bypass input checks and do not
+contribute to `eval_inputs`. Verification checks the combined loss when
+the model is in evaluation mode and the batch has targets. Call
+`model.eval()` before the forward pass and restore training mode before
+the next training step.
 An accepted row can still have a reversed relation or an unintended
 all-zero classification target. Check the collated values against the source.
 See [input constraints](../guides/checkpointing.md#preserve-record-and-relation-targets)

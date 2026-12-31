@@ -5,7 +5,12 @@ from copy import deepcopy
 
 import pytest
 import torch
-from gliner2.training.trainer import ExtractorDataset, InputExample, TrainingDataset
+from gliner2.training.trainer import (
+    ExtractorCollator,
+    ExtractorDataset,
+    InputExample,
+    TrainingDataset,
+)
 
 from flashgliner.checkpointing import Policy
 from flashgliner.checkpointing.trainer import _trial, checkpoint_trial
@@ -453,3 +458,364 @@ def test_raw_record_metadata_during_validation_and_evaluation(trial, explicit):
     ):
         trial.train(train_data=data, eval_data=deepcopy(data))
     assert seen == [(True, 32), (False, 32 if explicit else 0)]
+
+
+def choice_rows(second: dict, choices: list[str]) -> list[dict]:
+    data = rows()
+    for r in data:
+        r["output"] = {
+            "json_structures": [
+                {
+                    "shop": {
+                        "name": "North",
+                        "type": {"value": "food", "choices": choices},
+                    }
+                },
+                {"shop": {"name": "tea", **second}},
+            ],
+            "record_metadata": {"shop": {"mode": "natural", "anchor": "name"}},
+        }
+    return data
+
+
+@pytest.mark.parametrize("second", [{}, {"type": None}, {"type": ""}, {"type": []}])
+def test_optional_choice_keeps_empty_target(trial, second):
+    data = choice_rows(second, ["food", "drink"])
+    source = deepcopy(data)
+    trial.processor.sampling_config.shuffle_json_fields = True
+    trial.config.eval_strategy = "steps"
+    trial.config.eval_steps = 1
+    trial.config.eval_batch_size = 32
+    seen = []
+
+    def capture(model, args):
+        for first, last in args[0].targets.records:
+            assert all(field.values for field in first.fields)
+            (optional,) = (f for f in last.fields if f.query_id != last.anchor_query_id)
+            assert optional.values == ()
+        seen.append(model.training)
+
+    with (
+        trial.model.register_forward_pre_hook(capture),
+        checkpoint_trial(trial, Policy(), expected_batches=1),
+    ):
+        trial.train(train_data=data, eval_data=deepcopy(data))
+    assert trial.global_step == 1 and seen == [True, False] and data == source
+
+
+@pytest.mark.parametrize("train", [True, False])
+@pytest.mark.parametrize(
+    "value,choices,error",
+    [
+        (None, ["food", "None"], "Absent choice"),
+        ("None", ["food", "drink"], "Unaligned explicit value"),
+    ],
+)
+def test_missing_choice_and_literal_are_distinct(trial, train, value, choices, error):
+    data = choice_rows({"type": value}, choices)
+    trial.config.allow_invalid_samples = True
+    with (
+        pytest.raises(RuntimeError, match=error),
+        checkpoint_trial(
+            trial, SMALL, expected_batches=1, max_missing_entities=0
+        ) as counts,
+    ):
+        batch(trial, data, train)
+    assert not counts.attempted
+
+
+def test_literal_none_is_a_valid_choice(trial):
+    data = choice_rows({"type": "None"}, ["food", "None"])
+    with checkpoint_trial(trial, SMALL, expected_batches=1):
+        for training in (False, True):
+            b = batch(trial, data, training)
+            assert all(
+                f.values for group in b.targets.records for r in group for f in r.fields
+            )
+        trial._backward_one(b, 0, False, None)
+
+
+@pytest.mark.parametrize("train", [True, False])
+@pytest.mark.parametrize("kind", ["description", "example", "builder"])
+@pytest.mark.parametrize("budget", [None, 0])
+def test_classification_prompt_collision(trial, train, kind, budget):
+    from gliner2.inference.schema import Schema
+
+    trial.config.allow_invalid_samples = budget is not None
+    first = dict(task="food ", labels=["yes", "no"], true_label="yes")
+    second = dict(task="food", labels=["yes", "no"], true_label="no")
+    if kind == "description":
+        second["label_descriptions"] = {"yes": "true", "no": "false"}
+    elif kind == "example":
+        second["examples"] = [("tea", "no")]
+    else:
+        first["task"] = "food"
+        second["task"] = "food_origin"
+    data = rows()
+    data[0]["output"] = (
+        Schema().classification(**first).classification(**second)
+        if kind == "builder"
+        else {"classifications": [first, second]}
+    )
+    with (
+        pytest.raises(RuntimeError, match="classification task prefix"),
+        checkpoint_trial(
+            trial, SMALL, expected_batches=1, max_missing_entities=budget
+        ) as counts,
+    ):
+        batch(trial, data, train)
+    assert not counts.attempted
+
+
+def manual_eval(trial, data):
+    config = trial.config
+    model_config = trial.model.config
+    collate = ExtractorCollator(
+        trial.processor,
+        is_training=False,
+        architecture="boundary",
+        build_targets=True,
+        max_len=config.max_len or model_config.max_len,
+        max_gold_per_query=model_config.boundary_head.get("max_gold_per_query", 32),
+        on_capacity_exceeded=config.on_capacity_exceeded,
+        allow_invalid_samples=config.allow_invalid_samples,
+        dedupe_contained_entity_spans=config.dedupe_contained_entity_spans,
+    )
+    return collate([(row["input"], row["output"]) for row in data])
+
+
+@pytest.mark.parametrize("budget", [None, 0])
+@pytest.mark.parametrize("dedupe", [True, False])
+def test_manual_boundary_evaluation(trial, budget, dedupe):
+    trial.config.allow_invalid_samples = budget is not None
+    trial.config.dedupe_contained_entity_spans = dedupe
+    data = rows("North", "North sells", n=2)
+    loader = trial._create_dataloader(
+        ExtractorDataset(data), batch_size=2, shuffle=False, is_training=False
+    )
+    with checkpoint_trial(
+        trial, SMALL, expected_batches=1, max_missing_entities=budget
+    ) as counts:
+        reference = next(iter(loader))
+        b = manual_eval(trial, data)
+        assert len(b.query_layouts) == 2 and b.targets is not None
+        assert b.targets.mention_mask.sum().item() == (2 if dedupe else 4)
+        assert torch.equal(b.targets.mention_mask, reference.targets.mention_mask)
+        assert torch.equal(b.targets.mention_pairs, reference.targets.mention_pairs)
+        was_training = trial.model.training
+        trial.model.eval()
+        try:
+            with torch.no_grad():
+                loss = trial.model(batch=b).total_loss
+                assert torch.isfinite(loss) and not loss.requires_grad
+                assert torch.equal(loss, trial.model(batch=reference).total_loss)
+        finally:
+            trial.model.train(was_training)
+        trial._backward_one(batch(trial, rows("North")), 0, False, None)
+    assert counts.eval_inputs.input_rows == 2 * len(data)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_manual_evaluation_requires_in_context_collation(trial, missing):
+    trial.config.allow_invalid_samples = True
+    data = rows("North", n=2)
+    if missing:
+        data[1]["output"]["entities"]["shop"].append("ghost")
+    else:
+        data[1]["output"]["entities"] = {}
+    error = "Too many missing entities" if missing else "supervised task in every row"
+    with (
+        pytest.raises(RuntimeError, match=error),
+        checkpoint_trial(
+            trial, SMALL, expected_batches=1, max_missing_entities=0
+        ) as counts,
+    ):
+        manual_eval(trial, data)
+    assert counts.eval_inputs.input_rows == 2
+    assert counts.eval_inputs.missing_entities == int(missing)
+
+
+def test_null_does_not_exempt_a_literal_in_the_same_row(trial):
+    data = choice_rows({"type": None}, ["food", "drink"])
+    data[0]["output"]["json_structures"].append(
+        {"shop": {"name": "sells", "type": "None"}}
+    )
+    with (
+        pytest.raises(RuntimeError, match="Unaligned explicit value"),
+        checkpoint_trial(trial, SMALL, expected_batches=1),
+    ):
+        batch(trial, data, False)
+
+
+def classification_pair(first: str, details: dict) -> list[dict]:
+    data = rows()
+    for row in data:
+        row["output"] = {
+            "classifications": [
+                dict(task=first, labels=["yes", "no"], true_label="yes"),
+                dict(
+                    task="food",
+                    labels=["yes", "no"],
+                    true_label="no",
+                    **deepcopy(details),
+                ),
+            ]
+        }
+    return data
+
+
+@pytest.mark.parametrize("first", ["food [DESCRIPTION] no", "food [EXAMPLE] tea"])
+def test_evaluation_uses_only_the_rendered_prefix(trial, first):
+    data = classification_pair(
+        first,
+        {
+            "label_descriptions": {"yes": "true", "no": "false"},
+            "examples": [("tea", "no")],
+        },
+    )
+    with checkpoint_trial(trial, SMALL, expected_batches=1):
+        b = batch(trial, data, False)
+        assert all(
+            tasks[1][2].startswith("food [DESCRIPTION] yes: true")
+            for tasks in b.schema_tokens_list
+        )
+        assert b.structure_labels == [[[1, 0], [0, 1]]] * len(data)
+        trial._backward_one(batch(trial, rows("North")), 0, False, None)
+
+    # Training can put the other description or the example first.
+    with (
+        pytest.raises(RuntimeError, match="classification task prefix"),
+        checkpoint_trial(trial, SMALL, expected_batches=1),
+    ):
+        batch(trial, data)
+
+
+@pytest.mark.parametrize(
+    "first,synthetic_prob",
+    [
+        ("food origin", 0.0),
+        ("food [DESCRIPTION] category", 0.0),
+        ("food [EXAMPLE] category", 0.0),
+        ("food [DESCRIPTION] category", 1.0),
+    ],
+)
+def test_distinct_multiword_tasks_keep_labels_with_descriptions(
+    trial, first, synthetic_prob
+):
+    config = trial.processor.sampling_config
+    config.synthetic_label_prob = synthetic_prob
+    config.remove_classification_label_prob = 0
+    config.remove_classification_prob = 0
+    config.shuffle_classification_labels = False
+    data = classification_pair(
+        first,
+        {
+            "label_descriptions": {"yes": "true", "no": "false"},
+            "examples": [("tea", "no")],
+        },
+    )
+    with checkpoint_trial(trial, SMALL, expected_batches=1):
+        b = batch(trial, data, False)
+        assert b.structure_labels == [[[1, 0], [0, 1]]] * len(data)
+        b = batch(trial, data)
+        for tokens, labels in zip(
+            b.schema_tokens_list, b.structure_labels, strict=True
+        ):
+            assert len(tokens) == 2
+            for task, label in zip(tokens, labels, strict=True):
+                assert label == ([1, 0] if task[2].startswith(first) else [0, 1])
+        trial._backward_one(b, 0, False, None)
+
+
+@pytest.mark.parametrize("train", [True, False])
+@pytest.mark.parametrize("budget", [None, 0])
+@pytest.mark.parametrize("literal_first", [False, True])
+@pytest.mark.parametrize("choice", [False, True])
+def test_choice_deduplication_preserves_missingness(
+    trial, train, budget, literal_first, choice
+):
+    trial.config.allow_invalid_samples = budget is not None
+    trial.processor.sampling_config.shuffle_json_fields = True
+    data = choice_rows({"type": None}, ["food", "None" if choice else "drink"])
+    for row in data:
+        row["input"] = "North sells tea. None"
+        records = row["output"]["json_structures"]
+        records.insert(
+            1 if literal_first else 2, {"shop": {"name": "tea", "type": "None"}}
+        )
+    original = deepcopy(data)
+    error = "Absent choice" if choice else "Unaligned explicit value"
+    with (
+        pytest.raises(RuntimeError, match=error),
+        checkpoint_trial(
+            trial, SMALL, expected_batches=1, max_missing_entities=budget
+        ) as counts,
+    ):
+        batch(trial, data, train)
+    assert not counts.attempted and data == original
+
+
+def test_choice_missingness_is_scoped_to_the_record_type(trial):
+    data = choice_rows({"type": "None"}, ["food", "None"])[:1]
+    schema = data[0]["output"]
+    schema["json_structures"].append({"other": {"name": "sells", "type": None}})
+    schema["record_metadata"]["other"] = {"mode": "natural", "anchor": "name"}
+    with checkpoint_trial(trial, SMALL, expected_batches=1):
+        b = batch(trial, data, False)
+        _, literal, missing = b.targets.records[0]
+        assert len(literal.fields) == 2 and all(
+            field.values for field in literal.fields
+        )
+        (optional,) = (
+            field
+            for field in missing.fields
+            if field.query_id != missing.anchor_query_id
+        )
+        assert optional.values == ()
+        trial._backward_one(batch(trial, rows("North")), 0, False, None)
+
+
+def test_choice_duplicates_with_same_origin_are_allowed(trial):
+    data = choice_rows({"type": None}, ["food", "drink"])
+    for row in data:
+        records = row["output"]["json_structures"]
+        records.extend(deepcopy(records))
+    with checkpoint_trial(trial, SMALL, expected_batches=1):
+        b = batch(trial, data)
+        assert all(len(group) == 2 for group in b.targets.records)
+        trial._backward_one(b, 0, False, None)
+
+
+@pytest.mark.parametrize(
+    "first,details,train,synthetic_prob",
+    [
+        (
+            "food [DESCRIPTION] yes",
+            {"label_descriptions": {"yes": "true"}},
+            False,
+            0.0,
+        ),
+        ("food [EXAMPLE] tea", {"examples": [("tea", "no")]}, False, 0.0),
+        (
+            "food [DESCRIPTION] yes",
+            {"label_descriptions": {"yes": "true"}},
+            True,
+            0.0,
+        ),
+        ("food [EXAMPLE] tea", {"examples": [("tea", "no")]}, True, 0.0),
+        ("food [DESCRIPTION]", {}, True, 1.0),
+        ("food [DESCRIPTION] label", {}, True, 0.5),
+    ],
+)
+def test_rendered_label_prefix(trial, first, details, train, synthetic_prob):
+    config = trial.processor.sampling_config
+    config.synthetic_label_prob = synthetic_prob
+    config.remove_classification_prob = config.remove_classification_label_prob = 0
+    config.shuffle_classification_labels = False
+    data = classification_pair(first, details)
+    with (
+        pytest.raises(RuntimeError, match="classification task prefix"),
+        checkpoint_trial(trial, SMALL, expected_batches=1) as counts,
+    ):
+        batch(trial, data, train)
+    assert not counts.attempted

@@ -64,7 +64,12 @@ def dedicated(tmp_path):
             & vars(t).keys()
         )
         assert (
-            not {"collate_fn_train", "collate_fn_inference", "_build_outputs"}
+            not {
+                "collate_fn_train",
+                "collate_fn_inference",
+                "_build_outputs",
+                "_wrap_classification_fields",
+            }
             & vars(t.processor).keys()
         )
         assert "_compute_losses" not in vars(head)

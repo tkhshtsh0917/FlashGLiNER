@@ -52,8 +52,9 @@ layers first, then 14, and keeps all 25 otherwise. The default policy has
 no qualified ranges. Missing masks, device tensors, rows other than 32 and
 out-of-range shapes retain 25 layers with an explanation in `decision.reason`.
 This conservative return value applies to the standalone policy. Inside a
-trial, invalid inputs stop training before an attempt is counted. Use complete
-32-row training batches and plan for any discarded tail. The trial still
+trial, the trainer rejects invalid inputs before counting a backward attempt.
+Use complete 32-row training batches and plan for any discarded tail. Calling
+the model directly bypasses the trainer's batch-size check. The trial still
 accepts measurable batches outside the limits and uses all 25 layers.
 For details on each reason, see the [policy reference](../reference/api.md#inspect-a-batch).
 
@@ -236,9 +237,9 @@ the starting position of a resumed run.
 - After augmentation, a training batch must have at least one extraction
   query or classification group with choices and matching labels. A task
   name alone can survive removal of every choice. During supervised
-  evaluation **each row** must meet this requirement. Otherwise an empty
-  batch can lower the reported mean loss. A query with no positive
-  mentions remains a valid negative example.
+  evaluation the trial checks **each row** at collation time inside the
+  context. Empty batches can lower the reported mean loss. A query
+  with no positive mentions remains a valid negative example.
 - When using GLiNER2 2.2.2's optional `train(row_order_attempt_id=...)`,
   pinning can drop the row metadata and stop the run after backward.
   Use `pin_memory=False` in all comparison arms for this check. To keep
@@ -310,8 +311,15 @@ intended direction. Reversed pairs can have identical edge counts.
 Choose distinct classification task names. GLiNER2 2.2.2 takes the first task
 whose name is a prefix of the rendered prompt. A row listing `food` before
 `food_origin` can assign the first task's labels to both. The trial rejects
-this order during supervised collation. Place the longer task first or use
-names without a shared prefix.
+this order during supervised collation, including when GLiNER2 resolves
+a schema builder. Descriptions and examples can create a collision even
+with the longer name first. For example, `"food "` (trailing space) matches
+`"food [DESCRIPTION] ..."`. Evaluation checks the actual prompt. Training
+checks possible first descriptions, examples and synthetic label prefixes
+even if augmentation omits them on the current pass. It can conservatively
+reject a name that extends one of those prefixes. A shared marker alone
+does not cause a rejection when the following text differs. Remove trailing
+spaces and choose names where neither is a prefix of the other.
 
 Check classification values against the exact choice strings before
 collation. With choices `["yes", "no"]`, an evaluation label of `"Yes"`
@@ -322,9 +330,19 @@ For untruncated rows, the trial compares sampled relation endpoints and
 structured fields with their resolved positions during collation. An explicit
 value such as `ort` inside the word `North` can have no token span and
 stop the trial. Omitted optional fields and empty lists are allowed.
-This check excludes fields with mixed empty and explicit values, tasks
-removed by augmentation, prebuilt batches and intentionally truncated rows.
-The entity budget applies only to `entities` and cannot waive these failures.
+For a choice field shared across Records, an optional scalar `null` or
+`""` may remain empty. If GLiNER2 resolves that absence to a span
+(for example, `null` matching the choice `"None"`), the trial stops.
+Use the literal string `"None"` only for an intended selection. Within a
+row, avoid mixing `null` and `"None"` for the same choice field of the
+same Record type. GLiNER2 can merge these records before building targets.
+The trial rejects the ambiguity in either order when the field survives
+augmentation.
+
+The alignment check excludes lists that mix empty and explicit values,
+tasks removed by augmentation, prebuilt batches and intentionally truncated
+rows. The entity budget applies only to `entities` and cannot waive these
+failures.
 
 Check the meaning of the resolved spans separately. A match in the
 choice prefix can be valid for a selection field but incorrect for an
@@ -360,9 +378,10 @@ print(counts.eval_inputs)
 
 - The budget is cumulative across all training batches collated in the
   context, including warmup. A batch exceeding it stops before backward.
-  Evaluation with targets always stops on a missing entity. Neither mode
-  accepts dropped rows. The trial disables dummy fallback rows during
-  supervised evaluation. Plain prediction is unchanged.
+  Supervised evaluation batches collated inside the trial stop on any
+  missing entity. The guarded collators reject dropped rows and disable
+  dummy fallback rows during supervised evaluation. Plain prediction
+  is unchanged.
 - The counter tracks unresolved entity positions in GLiNER2's CPU labels.
   One row can contribute multiple misses. Truncation can also cause a miss.
   These counts cannot tell you why a position failed, or recover labels
@@ -421,11 +440,61 @@ and relation targets. The trial rejects training batches with no target
 object. Keep `return_candidates=True` for active Record or relation tasks.
 Classification-only and entity-only training do not require candidates.
 
-Call `model(batch)` or `model(batch=batch)` so PyTorch runs the verification
-hooks on supervised evaluation. The combined evaluation loss check requires
-`batch.targets`. For prediction without targets, GLiNER2 can still compute
-classification loss against all-zero labels. Exclude that value from
-supervised metrics.
+For manual evaluation, collate the original rows **inside the trial**.
+Set `architecture="boundary"` explicitly. The collator defaults to
+`"span"`, which omits the boundary query layouts. Copy the trainer's
+limits and entity deduplication setting. For example, if you keep both
+`North` and `North sells` as mentions of the same type, the collator's
+default can silently drop the shorter mention.
+
+Here `pairs` contains the original `(text, schema)` pairs for one batch.
+Run this example between training steps. It restores the model's previous
+mode even if evaluation raises an exception.
+
+```python
+import torch
+from gliner2.training.trainer import ExtractorCollator
+
+config = trainer.config
+model = trainer.model
+collate_eval = ExtractorCollator(
+    trainer.processor,
+    is_training=False,
+    architecture="boundary",
+    build_targets=True,
+    max_len=config.max_len or model.config.max_len,
+    max_gold_per_query=model.config.boundary_head.get("max_gold_per_query", 32),
+    on_capacity_exceeded=config.on_capacity_exceeded,
+    allow_invalid_samples=config.allow_invalid_samples,
+    dedupe_contained_entity_spans=config.dedupe_contained_entity_spans,
+)
+was_training = model.training
+model.eval()
+try:
+    batch = collate_eval(pairs)
+    with (
+        torch.no_grad(),
+        torch.autocast(
+            device_type=trainer.device.type, dtype=torch.bfloat16, enabled=config.bf16
+        ),
+    ):
+        loss = model(batch=batch).total_loss
+finally:
+    model.train(was_training)
+```
+
+Call the model through `model(batch=batch)` so PyTorch runs the hooks.
+With verification enabled, the combined evaluation loss check requires
+both evaluation mode and `batch.targets`. Calling `torch.no_grad()` alone
+leaves the model's training mode unchanged. For prediction without targets,
+GLiNER2 can still compute classification loss against all-zero labels.
+Exclude that value from supervised metrics.
+
+Passing a batch prepared outside the trial directly to the model bypasses
+the per-row supervision and missing-entity checks. In that case
+`eval_inputs` has no record of those rows. Zero reported misses alone
+cannot establish coverage. Compare `eval_inputs.input_rows` with the
+number of rows you expected to collate.
 
 Use read-only observers. A hook must not call the same model again, even
 with the same batch or under `torch.no_grad()`. The trial rejects nested

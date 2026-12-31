@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from gliner2.processing.records import normalize_record_metadata
+from gliner2.processor import SchemaTransformer
 from gliner2.training import trainer as upstream
 
 from flashgliner.harness import _temporary_attribute
@@ -89,37 +90,107 @@ def _check_relation_roles(schema):
                     )
 
 
-def _check_classifications(schema):
-    # GLiNER2 looks up each rendered prompt with the first matching task
-    # prefix. A shorter task is safe if the longer one comes first.
-    if not isinstance(schema, Mapping):
-        return
+def _ambiguous_classifications(
+    schema: Mapping, processed: Mapping, processor: SchemaTransformer
+) -> bool:
+    # GLiNER2 matches the first task prefix, including dropped tasks.
+    tasks = schema.get("classifications") or ()
+    if len(tasks) < 2:
+        return False
     previous = []
-    for item in schema.get("classifications") or ():
+    if not processor.is_training:
+        # Evaluation preserves task order. Use the exact rendered prompts.
+        prompts = (
+            tokens[2]
+            for tokens, kind in zip(
+                processed["schemas"], processed["task_types"], strict=True
+            )
+            if kind == "classifications"
+        )
+        for item, prompt in zip(tasks, prompts, strict=True):
+            if prompt.startswith(tuple(previous)):
+                return True
+            previous.append(item["task"])
+        return False
+
+    for item in tasks:
         task = item["task"]
         prompt = item.get("prompt")
         rendered = f"{task}: {prompt}" if prompt else task
-        if any(rendered.startswith(name) for name in previous):
-            raise RuntimeError(
-                "Ambiguous classification task prefix. Use distinct task names "
-                "or place longer names before their prefixes."
+        if rendered.startswith(tuple(previous)):
+            return True
+        # Training can shuffle or omit descriptions and examples. Check
+        # possible first fragments without sampling a second time.
+        if any(name.startswith(rendered + " ") for name in previous):
+            desc = f"{rendered} {processor.DESC_TOKEN} "
+            starts = [
+                f"{desc}{label}: {text}"
+                for label, text in (item.get("label_descriptions") or {}).items()
+            ]
+            if processor.sampling_config.synthetic_label_prob:
+                starts.append(f"{desc}label ")
+            starts.extend(
+                f"{rendered} {processor.EXAMPLE_TOKEN} {text} {processor.OUTPUT_TOKEN} "
+                for text, _ in item.get("examples") or ()
             )
+            if any(
+                start.startswith(name) or name.startswith(start)
+                for name in previous
+                for start in starts
+            ):
+                return True
         previous.append(task)
+    return False
 
 
-def _unaligned_task(processed, results):
-    # Compare the actual sampled values with their resolved positions.
-    # An omitted optional field has the same sentinel as a missing value.
+def _choice_sources(schema: Mapping) -> list[tuple[dict, str, bool]]:
+    """Track optional scalars and literals that wrap to the same string."""
+    groups = {}
+    for group in schema["json_structures"]:
+        for parent, fields in group.items():
+            for key, value in fields.items():
+                if isinstance(value, dict) and "value" in value:
+                    value = value["value"]
+                if value is None or value in ("", "None"):
+                    column = (parent, key, str(value))
+                    groups.setdefault(column, []).append(
+                        (fields, value is None or value == "")
+                    )
+
+    # After wrapping, GLiNER2 deduplicates equal records, keeping the
+    # first. Retain both origins on every possible survivor of a collision.
+    sources = []
+    for (_, key, _), cells in groups.items():
+        if any(empty for _, empty in cells):
+            mixed = any(not empty for _, empty in cells)
+            sources.extend((fields, key, mixed) for fields, _ in cells)
+    return sources
+
+
+def _alignment_error(
+    processed: dict, results: list, absent: list[tuple[str, bool]]
+) -> str | None:
+    # Sampled labels retain the wrapped objects even after field shuffling.
     for labels, result in zip(processed["structure_labels"], results, strict=True):
         task = result["task_type"]
         if task not in ("relations", "json_structures"):
             continue
         for raw, resolved in zip(labels[1], result["output"][1], strict=True):
             for field, spans in zip(raw, resolved, strict=True):
+                if absent and isinstance(field, str):
+                    mixed = next(
+                        (flag for value, flag in absent if field is value), None
+                    )
+                    if mixed is not None:
+                        if any(span != (-1, -1) for span in spans):
+                            return "Absent choice field resolved to a real span"
+                        if mixed:
+                            return "Unaligned explicit value in a shared choice field"
+                        continue
                 values = field if isinstance(field, list) else [field]
                 if values and all(v is not None and v != "" for v in values):
                     if not spans or (-1, -1) in spans:
-                        return task
+                        return f"Unaligned explicit value in {task}"
     return None
 
 
@@ -313,23 +384,48 @@ class InputAudit:
         stats.incomplete_batches += 1
         for _, schema in batch:
             _check_relation_roles(schema)
-            _check_classifications(schema)
         before = stats.truncated_rows
         build = self.processor._build_outputs
-        unaligned = None
+        wrap = self.processor._wrap_classification_fields
+        absent: list[tuple[str, bool]] = []
+        error = None
+
+        def observe_choices(schema: dict, prefix: list[str]) -> None:
+            sources = _choice_sources(schema)
+            wrap(schema, prefix)
+            absent[:] = [
+                (fields[key], mixed)
+                for fields, key, mixed in sources
+                if isinstance(fields[key], str)
+                and fields[key].startswith("[selection]")
+            ]
 
         def observe(processed, schema, ctx, **options):
-            nonlocal unaligned
+            nonlocal error
+            # Schema builders have been resolved exactly once by GLiNER2.
+            # Defer the error so tolerant collation cannot swallow it.
+            if schema.get("classifications") and _ambiguous_classifications(
+                schema, processed, self.processor
+            ):
+                error = (
+                    "Ambiguous classification task prefix. Use distinct task names "
+                    "without overlapping prompts, descriptions or examples."
+                )
             truncated = ctx.char_limit is not None
             stats.truncated_rows += int(truncated)
             results = build(processed, schema, ctx, **options)
-            # Delay failure until after upstream's per-row skip handler.
             # A cut can legitimately remove an otherwise aligned value.
-            if not truncated and unaligned is None:
-                unaligned = _unaligned_task(processed, results)
+            if not truncated and error is None:
+                error = _alignment_error(processed, results, absent)
+            absent.clear()
             return results
 
-        with _temporary_attribute(self.processor, "_build_outputs", observe):
+        with (
+            _temporary_attribute(
+                self.processor, "_wrap_classification_fields", observe_choices
+            ),
+            _temporary_attribute(self.processor, "_build_outputs", observe),
+        ):
             result = original(batch, max_len=max_len, **kwargs)
         dropped = len(batch) - len(result)
         stats.dropped_rows += dropped
@@ -346,8 +442,8 @@ class InputAudit:
             raise RuntimeError(
                 "max_len truncated input. Check the effective length limit."
             )
-        if unaligned:
-            raise RuntimeError(f"Unaligned explicit value in {unaligned}")
+        if error:
+            raise RuntimeError(error)
         if self.limit is not None:
             if missing and (not training or self.used > self.limit):
                 raise RuntimeError(
