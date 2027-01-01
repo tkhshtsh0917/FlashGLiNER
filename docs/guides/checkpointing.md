@@ -81,6 +81,44 @@ Random label augmentation can change the padded width even for identical rows.
 Start with full checkpointing and test potential ranges on your own device
 before using them. Include the largest inputs and transitions between modes.
 
+### Preview a sequence on CPU
+
+Run this after the examples above. Count decisions for the whole sequence,
+including batches that fall back to full checkpointing.
+
+```python
+from collections import Counter
+
+
+def preview(batches, policy):
+    return Counter((d.layers, d.reason) for d in map(policy.for_batch, batches))
+
+
+batches = [
+    SimpleNamespace(
+        attention_mask=torch.ones((32, width), dtype=torch.long),
+        text_word_mask=batch.text_word_mask,
+    )
+    for width in (13, 14, 15, 14, 13)
+]
+assert preview(batches, policy) == {
+    (0, "qualified"): 2,
+    (14, "qualified"): 2,
+    (25, "outside_limits"): 1,
+}
+assert preview(batches, Policy()) == {(25, "unconfigured"): 5}
+```
+
+Use a **separate rehearsal** of your training loader. Iterating the live loader
+consumes batches and may change random draws. Match the sampler, augmentation,
+collation and seeds. Count training and evaluation separately. Treat the counts
+as estimates if the order or augmentation can change.
+
+`outside_limits` means a measurable batch missed both ranges. `unconfigured`
+means there are no ranges. Investigate other reasons such as `row_count` before
+interpreting the histogram. A mode count alone cannot establish memory safety,
+speed or whether the trainer will accept the inputs.
+
 ## Choose the model and trainer
 
 Both trials require the exact GLiNER2 `BoundaryExtractor` class with a
