@@ -3,7 +3,7 @@
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from functools import partial
+from functools import partial, wraps
 from importlib.metadata import version
 from math import isfinite
 
@@ -584,10 +584,14 @@ def _trial(
         _check_finite_hooks(trainer, current)
         _check_flags(layers, fn, _MODES[25])
 
+    @wraps(train)
     @state.protect("training run")
     def run_train(*args, **kwargs):
         # Reject saved trial methods before upstream resets the optimizer.
-        if getattr(trainer, _OWNER, None) is not owner or trainer.train is not run_train:
+        if (
+            getattr(trainer, _OWNER, None) is not owner
+            or trainer.train is not run_train
+        ):
             raise RuntimeError("Expired checkpoint trial train method")
         return train(*args, **kwargs)
 

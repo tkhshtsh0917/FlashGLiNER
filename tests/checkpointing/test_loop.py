@@ -1,6 +1,7 @@
 """Exercise the upstream train loop, including the path that skips OOMs."""
 
 from functools import partial
+from inspect import signature
 from unittest.mock import patch
 
 import pytest
@@ -17,8 +18,10 @@ from .test_training import make_batch
 @pytest.mark.parametrize("during_next", [False, True])
 def test_train_reference_cannot_outlive_trial(training, during_next):
     trainer, rows = training
+    original = signature(trainer.train)
     with checkpoint_trial(trainer, SMALL, expected_batches=2):
         old = trainer.train
+        assert signature(old) == original
         old(train_data=rows)
     later = partial(old, train_data=rows)
     optimizer = trainer.optimizer
