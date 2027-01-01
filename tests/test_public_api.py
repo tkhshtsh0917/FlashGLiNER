@@ -35,6 +35,8 @@ def test_package_import_has_no_framework_dependencies():
 import sys
 sys.path.insert(0, sys.argv[1])
 import flashgliner
+from flashgliner.diagnostics import InferenceDiagnostics
+InferenceDiagnostics()
 assert 'gliner2' not in sys.modules
 assert 'torch' not in sys.modules
 assert 'flashgliner.fast_records' not in sys.modules

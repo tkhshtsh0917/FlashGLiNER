@@ -20,7 +20,7 @@ from gliner2.models.outputs import CandidateTensorBatch
 from gliner2.processing.records import FieldCardinality, RecordFieldSpec, RecordSpec
 
 from flashgliner import fast_decode, inference_harness
-from flashgliner.fast_relations import BulkRelationPairs
+from flashgliner.diagnostics import InferenceDiagnostics
 
 
 def compare_group(group, **kw):
@@ -195,7 +195,8 @@ def test_randomized_parity(extractor, seed):
     assert torch.equal(grad(raw), grad(out))
 
 
-def test_one_pack_and_no_scalar_reads():
+@pytest.mark.parametrize("observe_counts", [False, True])
+def test_one_pack_and_no_scalar_reads(extractor, observe_counts):
     x = torch.zeros(1, 2, 3)
     starts = torch.arange(6).reshape(x.shape)
     data = CandidateTensorBatch(
@@ -213,15 +214,30 @@ def test_one_pack_and_no_scalar_reads():
         shapes.append(tuple(x.shape))
         return original(x)
 
+    diagnostics = InferenceDiagnostics() if observe_counts else None
     with (
         patch.object(
             torch.Tensor, "__int__", side_effect=AssertionError("scalar conversion")
         ),
         patch.object(torch.Tensor, "tolist", observe),
+        patch.object(torch.Tensor, "item", side_effect=AssertionError("item")),
+        inference_harness(extractor, diagnostics=diagnostics),
     ):
-        out = BulkRelationPairs().generate(data, [], schema)
+        out = extractor.relation_pair_generator.generate(data, [], schema)
     assert len(out) == 9
     assert shapes == [(9, 8)]
+    if observe_counts:
+        counts = diagnostics.snapshot()
+        assert (counts["compact_calls"], counts["compact_pairs"]) == (1, 9)
+
+    stats = InferenceDiagnostics()
+    with inference_harness(extractor, diagnostics=stats) as session:
+        generate = extractor.relation_pair_generator.generate_batched
+        assert len(generate(data, [[]], [[]], compact=True)) == 0
+        generate(data, [[]], [schema], compact=False)
+        assert session.fallbacks == {"relations.noncompact": 1}
+    counts = stats.snapshot()
+    assert (counts["compact_calls"], counts["compact_pairs"]) == (1, 0)
 
 
 def anchor_group(spec, query_states, candidates, sample_index):
@@ -284,7 +300,10 @@ def test_reuse_is_per_sample(extractor, group_decode):
     extractor.reads = []
     expected = decode_three_groups(extractor)
     assert len(extractor.reads) == 3
-    with inference_harness(extractor, group_decode=group_decode) as session:
+    stats = InferenceDiagnostics()
+    with inference_harness(
+        extractor, group_decode=group_decode, diagnostics=stats
+    ) as session:
         assert (
             decode_three_groups(extractor) == decode_three_groups(extractor) == expected
         )
@@ -292,3 +311,70 @@ def test_reuse_is_per_sample(extractor, group_decode):
         assert not session.fallbacks
     assert decode_three_groups(extractor) == expected
     assert len(extractor.reads) == 8
+    assert stats.snapshot() == {
+        "compact_calls": 0,
+        "compact_pairs": 0,
+        "cache_lookups": 6,
+        "cache_hits": 4,
+        "eligible_groups": 6 if group_decode else 0,
+        "nonempty_groups": 6 if group_decode else 0,
+    }
+
+
+def test_group_counts_exclude_training_and_mixed_exclusive(extractor):
+    stats = InferenceDiagnostics()
+    with inference_harness(
+        extractor, group_decode=True, records=False, diagnostics=stats
+    ) as session:
+        dispatch = extractor._decode_records.__func__.__globals__["decode_group"]
+        group = fixture()
+        assert dispatch(group, anchor_threshold=2.0, object_threshold=2.0) == []
+        empty = SimpleNamespace(field_specs=[], num_instances=0)
+        assert dispatch(empty) == []
+        group.field_specs[2] = replace(group.field_specs[2], exclusive=True)
+        assert dispatch(group) == records.decode_group(group)
+        extractor.train()
+        assert dispatch(group) == records.decode_group(group)
+        extractor.eval()
+        assert session.fallbacks == {
+            "group_decode.training": 1,
+            "group_decode.exclusive": 1,
+        }
+    counts = stats.snapshot()
+    assert (counts["eligible_groups"], counts["nonempty_groups"]) == (2, 1)
+
+
+@pytest.mark.parametrize("value", [None, 0.0])
+def test_cache_counts_only_matching_candidates(value):
+    from flashgliner.record_cache import cached_record_scores
+
+    calls, fallbacks = [], []
+    candidates, other = object(), object()
+
+    def score(batch, *args):
+        calls.append(batch)
+        return value
+
+    def lookup(batch):
+        return model._candidate_span_probability(batch, 0, 0, 0, 1)
+
+    def decode(batch, sample_index, core, current):
+        assert lookup(current) == lookup(other) == lookup(current) == value
+
+    model = SimpleNamespace(
+        training=False,
+        boundary_settings=SimpleNamespace(candidate_pool="per_query"),
+        _candidate_span_probability=score,
+        _decode_records=decode,
+    )
+    stats = InferenceDiagnostics()
+    with (
+        stats._collect() as counts,
+        cached_record_scores(model, counts=counts, on_fallback=fallbacks.append),
+    ):
+        assert lookup(candidates) == value
+        model._decode_records(None, 0, None, candidates)
+    assert calls == [candidates, candidates, other]
+    assert fallbacks == ["records.outside", "records.other_candidates"]
+    assert stats.snapshot()["cache_lookups"] == 2
+    assert stats.snapshot()["cache_hits"] == 1

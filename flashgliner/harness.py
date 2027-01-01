@@ -8,6 +8,8 @@ from inspect import getattr_static
 from threading import Lock
 from typing import Any
 
+from .diagnostics import InferenceDiagnostics
+
 _OWNER = "_flashgliner_harness_owner"
 
 
@@ -73,6 +75,7 @@ def inference_harness(
     relations: bool = True,
     records: bool = True,
     group_decode: bool = False,
+    diagnostics: InferenceDiagnostics | None = None,
 ) -> Iterator[InferenceSession]:
     """Install once on an idle eval-mode extractor, restoring it on exit.
 
@@ -80,11 +83,14 @@ def inference_harness(
     within a sample. Enable group_decode to batch nonexclusive field reads.
     Use the original public extraction methods on session.model. The
     caller owns the model and the optional one-file training patch.
+    Pass fresh diagnostics to count adapter work in a serial session.
     Do not install or remove adapters while requests are in flight.
     """
     from .fast_records import _require_supported_version
 
     version = _require_supported_version()
+    if diagnostics is not None and type(diagnostics) is not InferenceDiagnostics:
+        raise TypeError("Expected InferenceDiagnostics or None")
     if not all(isinstance(flag, bool) for flag in (relations, records, group_decode)):
         raise TypeError("Feature switches must be booleans")
     from gliner2.models.boundary.engine import BoundaryExtractor
@@ -139,49 +145,58 @@ def inference_harness(
         None,
     )
     owner = object()
-    try:
-        if vars(model).setdefault(_OWNER, owner) is not owner:
-            raise RuntimeError("A harness is already active on this model")
-        with ExitStack() as stack:
-            if relations:
-                if not model.enable_relations:
-                    fallback("relations.disabled")
-                else:
-                    from .fast_relations import bulk_relations
 
-                    stack.enter_context(bulk_relations(model, on_fallback=fallback))
-                    enabled.append("relations")
-            # bulk_groups needs the original _decode_records before the cache wraps it.
-            for feature, active in (
-                ("group_decode", group_decode),
-                ("records", records),
-            ):
-                if not active:
-                    continue
-                if not model.enable_records:
-                    fallback(feature + ".disabled")
-                elif model.boundary_settings.candidate_pool != "per_query":
-                    fallback(feature + ".pool")
-                else:
-                    if feature == "group_decode":
-                        from .fast_decode import bulk_groups
-
-                        stack.enter_context(bulk_groups(model, on_fallback=fallback))
-                    else:
-                        from .record_cache import cached_record_scores
-
-                        stack.enter_context(
-                            cached_record_scores(model, on_fallback=fallback)
-                        )
-                    enabled.append(feature)
-            yield InferenceSession(
-                model,
-                version,
-                backend,
-                requested,
-                tuple(k for k in requested if k in enabled),
-                fallbacks,
-            )
-    finally:
+    def release():
         if vars(model).get(_OWNER) is owner:
             del vars(model)[_OWNER]
+
+    with ExitStack() as stack:
+        counts = None
+        if diagnostics is not None:
+            counts = stack.enter_context(diagnostics._collect())
+        stack.callback(release)
+        if vars(model).setdefault(_OWNER, owner) is not owner:
+            raise RuntimeError("A harness is already active on this model")
+        if relations:
+            if not model.enable_relations:
+                fallback("relations.disabled")
+            else:
+                from .fast_relations import bulk_relations
+
+                stack.enter_context(
+                    bulk_relations(model, on_fallback=fallback, counts=counts)
+                )
+                enabled.append("relations")
+        # bulk_groups needs the original _decode_records before the cache wraps it.
+        for feature, active in (
+            ("group_decode", group_decode),
+            ("records", records),
+        ):
+            if not active:
+                continue
+            if not model.enable_records:
+                fallback(feature + ".disabled")
+            elif model.boundary_settings.candidate_pool != "per_query":
+                fallback(feature + ".pool")
+            else:
+                if feature == "group_decode":
+                    from .fast_decode import bulk_groups
+
+                    stack.enter_context(
+                        bulk_groups(model, on_fallback=fallback, counts=counts)
+                    )
+                else:
+                    from .record_cache import cached_record_scores
+
+                    stack.enter_context(
+                        cached_record_scores(model, on_fallback=fallback, counts=counts)
+                    )
+                enabled.append(feature)
+        yield InferenceSession(
+            model,
+            version,
+            backend,
+            requested,
+            tuple(k for k in requested if k in enabled),
+            fallbacks,
+        )

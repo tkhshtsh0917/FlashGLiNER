@@ -12,6 +12,7 @@ from gliner2.models.boundary.relations import (
 from gliner2.models.outputs import CandidateTensorBatch
 
 from flashgliner import inference_harness
+from flashgliner.diagnostics import InferenceDiagnostics
 from flashgliner.fast_relations import BulkRelationPairs
 
 
@@ -67,6 +68,8 @@ def test_exception_nested_session_and_retry(extractor):
 def test_partial_setup_restores_earlier_adapters(extractor):
     before = snapshot(extractor)
 
+    stats = InferenceDiagnostics()
+
     def fail(model, **kwargs):
         assert isinstance(model.relation_pair_generator, BulkRelationPairs)
         assert "_decode_records" in vars(model)
@@ -75,9 +78,11 @@ def test_partial_setup_restores_earlier_adapters(extractor):
     with (
         patch("flashgliner.record_cache.cached_record_scores", fail),
         pytest.raises(ValueError, match="cache setup"),
-        inference_harness(extractor, group_decode=True),
+        inference_harness(extractor, group_decode=True, diagnostics=stats),
     ):
         pytest.fail("Setup should have failed")
+    with pytest.raises(RuntimeError):
+        stats.snapshot()
     assert snapshot(extractor) == before
 
 
@@ -224,3 +229,85 @@ def test_foreign_replacement_during_session_is_preserved(extractor):
         inference_harness(extractor),
     ):
         pytest.fail("Accepted a later replacement")
+
+
+def test_diagnostics_ownership_and_snapshot(extractor):
+    from copy import deepcopy
+
+    other = deepcopy(extractor)
+    before = snapshot(other)
+    stats = InferenceDiagnostics()
+    with pytest.raises(RuntimeError):
+        stats.snapshot()
+    with inference_harness(extractor, diagnostics=stats):
+        with pytest.raises(RuntimeError):
+            stats.snapshot()
+        with (
+            pytest.raises(RuntimeError, match="single use"),
+            inference_harness(other, diagnostics=stats),
+        ):
+            pytest.fail("Accepted nested collection")
+        assert snapshot(other) == before
+        with inference_harness(other, diagnostics=InferenceDiagnostics()):
+            pass
+    copy = stats.snapshot()
+    assert len(copy) == 6 and all(
+        type(value) is int and value == 0 for value in copy.values()
+    )
+    copy["compact_calls"] = 9
+    assert stats.snapshot()["compact_calls"] == 0
+    with (
+        pytest.raises(RuntimeError, match="single use"),
+        inference_harness(other, diagnostics=stats),
+    ):
+        pytest.fail("Reused a completed collector")
+    with pytest.raises(TypeError), inference_harness(other, diagnostics=True):
+        pytest.fail("Accepted a boolean")
+    assert snapshot(other) == before
+
+
+def test_incomplete_diagnostics_and_restoration(extractor):
+    before = snapshot(extractor)
+    stats = InferenceDiagnostics()
+    with (
+        pytest.raises(KeyboardInterrupt),
+        inference_harness(extractor, diagnostics=stats),
+    ):
+        raise KeyboardInterrupt
+    assert snapshot(extractor) == before
+    with pytest.raises(RuntimeError):
+        stats.snapshot()
+    with (
+        pytest.raises(RuntimeError, match="single use"),
+        inference_harness(extractor, diagnostics=stats),
+    ):
+        pytest.fail("Reused a failed collector")
+    with inference_harness(extractor, diagnostics=InferenceDiagnostics()):
+        pass
+    assert snapshot(extractor) == before
+
+
+def test_diagnostics_do_not_retain_extractor_or_candidates(extractor):
+    import gc
+    import weakref
+    from copy import deepcopy
+
+    model = deepcopy(extractor)
+    scores = torch.full((1, 2, 1), 10.0)
+    candidates = CandidateTensorBatch(
+        torch.tensor([[[[0, 1]], [[2, 3]]]]),
+        None,
+        scores,
+        torch.ones_like(scores, dtype=torch.bool),
+        torch.ones(1, 2, dtype=torch.bool),
+    )
+    refs = weakref.ref(model), weakref.ref(scores)
+    stats = InferenceDiagnostics()
+    with inference_harness(model, group_decode=True, diagnostics=stats):
+        model.relation_pair_generator.generate(
+            candidates, [QueryLayout(())], [RelationTypeSpec("x", (0,), (1,))]
+        )
+    del model, scores, candidates
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+    assert stats.snapshot()["compact_pairs"] == 1

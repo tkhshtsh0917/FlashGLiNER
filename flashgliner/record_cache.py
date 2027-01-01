@@ -7,8 +7,23 @@ from .fast_records import _require_supported_version
 from .harness import _temporary_attribute
 
 
+class _ObservedScores(dict):
+    """Count membership checks without adding a second lookup."""
+
+    def __init__(self, counts):
+        super().__init__()
+        self._counts = counts
+
+    def __contains__(self, key):
+        hit = super().__contains__(key)
+        self._counts["cache_lookups"] += 1
+        if hit:
+            self._counts["cache_hits"] += 1
+        return hit
+
+
 @contextmanager
-def cached_record_scores(model, *, on_fallback=None):
+def cached_record_scores(model, *, on_fallback=None, counts=None):
     """Enable on a dedicated extractor outside the request loop.
 
     Every per-query sample decode owns a separate mapping. Neither the
@@ -42,7 +57,7 @@ def cached_record_scores(model, *, on_fallback=None):
             and model.boundary_settings.candidate_pool == "per_query"
             and candidates is not None
         ):
-            state = (candidates, {})
+            state = (candidates, {} if counts is None else _ObservedScores(counts))
         token = active.set(state)
         try:
             return decode(batch, sample_index, core, candidates, *args, **kwargs)

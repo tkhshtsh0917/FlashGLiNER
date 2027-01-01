@@ -14,6 +14,7 @@ from tokenizers.models import WordLevel
 from transformers import DebertaV2Config, PreTrainedTokenizerFast
 
 from flashgliner import fast_decode, fast_records, inference_harness
+from flashgliner.diagnostics import InferenceDiagnostics
 
 TEXT = "North sells tea."
 
@@ -124,6 +125,17 @@ def test_boundary_inference(pool):
             assert not session.fallbacks
             assert model._candidate_span_probability != score
 
+    stats = InferenceDiagnostics()
+    with inference_harness(model, group_decode=True, diagnostics=stats) as observed:
+        assert extract() == expected
+    assert observed.enabled == session.enabled
+    assert observed.fallbacks == session.fallbacks
+    counts = stats.snapshot()
+    assert counts["compact_calls"] > 0 and counts["compact_pairs"] > 0
+    assert 0 <= counts["cache_hits"] <= counts["cache_lookups"]
+    assert (counts["cache_lookups"] > 0) == (pool == "per_query")
+    assert (counts["nonempty_groups"] > 0) == (pool == "per_query")
+
     assert model.encoder is encoder
     assert model.relation_pair_generator is generator
     assert model._decode_records == decode
@@ -195,7 +207,30 @@ def test_span_extractor_rejected():
     model = make_model(architecture="span")
     with (
         pytest.raises(TypeError, match="boundary extractor") as error,
-        inference_harness(model),
+        inference_harness(model, diagnostics=InferenceDiagnostics()),
     ):
         pytest.fail("Accepted a span extractor")
     assert "SpanExtractor" in str(error.value)
+
+
+@pytest.mark.parametrize("relations", [True, False])
+def test_empty_output_does_not_identify_candidate_work(relations):
+    model = make_model("per_query")
+    schema = model.create_schema()
+    if relations:
+        schema.relations(["sells"])
+    else:
+        schema.entities(["shop"])
+
+    def extract():
+        return model.extract(
+            TEXT, schema, threshold=1.0, include_spans=True, include_confidence=True
+        )
+
+    expected = extract()
+    assert not expected.get("relation_extraction", {}).get("sells")
+    stats = InferenceDiagnostics()
+    with inference_harness(model, diagnostics=stats) as session:
+        assert "relations" in session.enabled
+        assert extract() == expected
+    assert (stats.snapshot()["compact_pairs"] > 0) == relations

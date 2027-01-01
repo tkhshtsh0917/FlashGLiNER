@@ -1,6 +1,7 @@
 global-exclude *
 include pyproject.toml MANIFEST.in README.md CHANGELOG.md LICENSE LICENSE-gliner2
 include flashgliner/__init__.py flashgliner/harness.py flashgliner/fast_records.py
+include flashgliner/diagnostics.py
 include flashgliner/fast_decode.py flashgliner/fast_relations.py flashgliner/record_cache.py
 include tests/conftest.py tests/test_public_api.py tests/test_inference_safety.py
 include tests/test_record_ownership.py tests/test_training.py tests/test_extraction.py

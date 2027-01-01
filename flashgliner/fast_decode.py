@@ -22,6 +22,7 @@ def decode_group(
     object_threshold=0.5,
     temperature=1.0,
     on_fallback=None,
+    counts=None,
 ):
     if any(field.exclusive for field in group.field_specs):
         if on_fallback is not None:
@@ -33,8 +34,12 @@ def decode_group(
             object_threshold=object_threshold,
             temperature=temperature,
         )
+    if counts is not None:
+        counts["eligible_groups"] += 1
     if not group.num_instances:
         return []
+    if counts is not None:
+        counts["nonempty_groups"] += 1
     if temperature <= 0:
         raise ValueError("temperature must be > 0")
 
@@ -110,7 +115,7 @@ def decode_group(
 
 
 @contextmanager
-def bulk_groups(model, *, on_fallback):
+def bulk_groups(model, *, on_fallback, counts=None):
     """Bind the upstream method with a private decode_group lookup.
 
     The upstream caller uses a module global, not a model hook. Give only
@@ -129,7 +134,7 @@ def bulk_groups(model, *, on_fallback):
         if model.training:
             on_fallback("group_decode.training")
             return records.decode_group(group, **kwargs)
-        return decode_group(group, on_fallback=on_fallback, **kwargs)
+        return decode_group(group, on_fallback=on_fallback, counts=counts, **kwargs)
 
     local = FunctionType(
         fn.__code__,

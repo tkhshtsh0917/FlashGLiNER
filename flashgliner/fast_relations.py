@@ -58,10 +58,11 @@ def _metadata(out, head_queries, tail_queries, layouts, schemas):
 class BulkRelationPairs(TypedRelationPairGenerator):
     """Use the upstream implementation for training and routed calls."""
 
-    def __init__(self, settings=None, *, on_fallback=None):
+    def __init__(self, settings=None, *, on_fallback=None, counts=None):
         _require_supported_version()
         super().__init__(settings)
         self._on_fallback = on_fallback
+        self._counts = counts
 
     def generate_batched(
         self,
@@ -86,7 +87,11 @@ class BulkRelationPairs(TypedRelationPairGenerator):
                 compact=compact,
                 routing=routing,
             )
-        return self._compact(candidates, query_layouts, relation_schemas)
+        pairs = self._compact(candidates, query_layouts, relation_schemas)
+        if self._counts is not None:
+            self._counts["compact_calls"] += 1
+            self._counts["compact_pairs"] += len(pairs)
+        return pairs
 
     def _compact(self, candidates, query_layouts, relation_schemas):
         s = self.settings
@@ -334,11 +339,11 @@ def _validate_generator(generator):
 
 
 @contextmanager
-def bulk_relations(model, *, on_fallback=None):
+def bulk_relations(model, *, on_fallback=None, counts=None):
     """Temporarily enable on a dedicated model outside request execution."""
     original = model.relation_pair_generator
     _validate_generator(original)
-    trial = BulkRelationPairs(original.settings, on_fallback=on_fallback)
+    trial = BulkRelationPairs(original.settings, on_fallback=on_fallback, counts=counts)
     if hasattr(original, "select_budget"):
         trial.select_budget = original.select_budget
     with _temporary_attribute(model, "relation_pair_generator", trial):

@@ -22,6 +22,7 @@ MODULES = {
     for name in (
         "__init__",
         "harness",
+        "diagnostics",
         "fast_records",
         "fast_decode",
         "fast_relations",
