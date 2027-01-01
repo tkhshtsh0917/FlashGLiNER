@@ -17,4 +17,6 @@ Source versions describe code provenance. The supported runtime versions are lis
 
 ## Changes
 
+The [changelog on GitHub](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/CHANGELOG.md) is also available in the source distribution.
+
 --8<-- "CHANGELOG.md:3:"

@@ -4,6 +4,9 @@ Start with a GLiNER2 `BoundaryExtractor` in evaluation mode. The context tempora
 
 Check [which features apply to your model](compatibility.md). Shared-pool models keep upstream Record decoding.
 
+For an end-to-end check, [compare one request](compare.md) with both
+default and group decoding settings on a public model.
+
 ## Compare the same request
 
 This example assumes you have loaded `model`, a Japanese or multilingual boundary extractor with relation and Record heads and `candidate_pool="per_query"`. It asks for a shop, its location and the products it sells. The [Fastino base-v1 example](compatibility.md#run-a-relation-request) uses a shared pool and exercises only the relation adapter.

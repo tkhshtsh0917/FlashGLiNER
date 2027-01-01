@@ -21,6 +21,9 @@ These are the saved settings in the [Fastino GLiNER2.5 collection](https://huggi
 
 For a measured example, see [A100 inference checks](../reference/verification.md#a100-inference-checks). The same checkpoint can return different predictions when you switch its attention backend.
 
+[Compare one request](compare.md) on a shared or per-query checkpoint
+to see which adapters did work and whether predictions matched.
+
 Keep the checkpoint's candidate pool. Switching from `shared` to `per_query` changes which candidates the model scores.
 
 ## Run a relation request

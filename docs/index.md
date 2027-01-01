@@ -20,6 +20,7 @@ Reduce repeated reads from the GPU when training with Records or extracting rela
 | Your workload | Where to start | Scope |
 | --- | --- | --- |
 | Check a checkpoint or choose an encoder backend | [Models and attention](guides/compatibility.md) | Boundary and Span compatibility |
+| Check output and choose settings to time | [Compare one request](guides/compare.md) | Two CPU examples using public checkpoints |
 | Extract relations or structured fields | [Inference context](guides/inference.md) | One idle boundary extractor |
 | Find out which adapters handled a request | [Trace one request](guides/inference.md#trace-one-request) | Optional counts for a serial session |
 | Train on examples with Records | [Record patch](guides/training.md) | All Record heads in one process |

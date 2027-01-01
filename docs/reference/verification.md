@@ -59,6 +59,7 @@ The checks cover the following cases.
 | Relations | Ordered metadata, proposal tensors and gradients over randomized masks, spans and ties. |
 | Records | Ordered decoded fields, probabilities, repeated spans, nearby thresholds, exclusive fields, empty inputs and per-sample cache lifetime. |
 | [Inference diagnostics](api.md#inferencediagnostics) | Ordered predictions, empty and nonempty pair batches, per-sample score reuse, delegated groups and session cleanup. |
+| [Comparison example](../guides/compare.md) | Same ten calls with normal and optimized Python code, both pools, two thresholds, deliberate differences and invalid outputs. |
 | DeBERTa | A two-layer DeBERTa-v2 with random weights and a local tokenizer. Check both candidate pools, inference output, adapter coverage, restoration, loss and gradient bytes, and rejection of Span models. |
 | Installation | All switch combinations with and without the patch, exception cleanup, duplicate owners and common overrides. |
 
@@ -328,6 +329,9 @@ Changing the dependency stack can change predictions. On the eight-sentence requ
 
 ## A100 inference checks
 
+These two timing tables report the v0.1.0 study. Only the relation
+adapter was active. The comparison example does no timing.
+
 We tested the six [pinned checkpoints](../guides/compatibility.md) on an A100 SXM4 80 GB with GLiNER2 2.2.2, PyTorch 2.14.1+cu130, Transformers 5.22.1 and BF16. We loaded each Boundary checkpoint three times, once per attention backend. We compared each with the same model and backend inside FlashGLiNER, then checked again after removal. We used the original pool and a threshold of 0.5.
 
 **Within each backend**, all 12 comparisons preserved the relation candidates and ordered JSON, including spans and confidence scores, on both a one-sentence and an eight-sentence request. The shared pool kept Record decoding upstream. The two Span checkpoints ran classification directly in GLiNER2 and the harness rejected both as expected.
@@ -380,11 +384,42 @@ Use this sequence in the test environment above. The wheel check runs from a tem
 the test modules and counts for the selected GLiNER2 version. Skips and
 deselections fail the check.
 
+### Repeat the core checks on a second stack
+
+CI keeps the full 2.2.2 suite on PyTorch 2.14.1 and Transformers 5.20.2.
+It also checks the same core test IDs on PyTorch 2.16.0, Transformers
+5.27.1 and kernels 0.19.3. The second run covers inference and Record
+training. The [experimental checkpointing trials](../install.md#checkpointing-trials)
+still require their original versions.
+
+To repeat both checks, start with the full 2.2.2 wheel environment above
+on Python 3.12. Use a separate virtual environment for the second run.
+Run from the checkout with the same wheel in `dist/` for both.
+
+```bash
+work=$(mktemp -d)
+python scripts/test_wheel.py 2.2.2 --write-core-ids "$work/core.txt"
+uv venv --python 3.12 "$work/core"
+py="$work/core/bin/python"
+uv pip install --python "$py" --torch-backend=cpu \
+  dist/flashgliner-0.4.0-py3-none-any.whl "gliner2[local,train]==2.2.2" \
+  torch==2.16.0 transformers==5.27.1 kernels==0.19.3 pytest==9.2.0
+uv pip check --python "$py"
+"$py" scripts/test_wheel.py 2.2.2 --check-core-ids "$work/core.txt"
+```
+
+The second command that runs `test_wheel.py` checks the five package
+versions against `uv.lock` and requires the same named core cases.
+This comparison checks coverage. Each environment compares predictions
+against its own GLiNER2 baseline.
+
 ## Compare two wheels
 
 This comparison requires the [CPU checkpointing environment](../install.md#checkpointing-trials)
 with GLiNER2 2.2.2, PyTorch 2.14.1, Transformers 5.20.2 and pytest 9.2.0.
-The script runs the baseline wheel with all 25 layers checkpointed. It
+The script applies the Record patch to **both** wheels. It checks for
+changes between releases. Use a separate unpatched run to isolate the
+effect of the Record patch. The script runs the baseline wheel with all 25 layers checkpointed. It
 compares the candidate's full, fixed 14-layer and AUTO runs against that
 same baseline.
 
@@ -412,6 +447,7 @@ CI runs the same check for each supported GLiNER2 version. It targets Python 3.1
 
 ## Measure your workload
 
+For inference, [compare your predictions](../guides/compare.md) before timing.
 Use comparable requests or training batches, warm up first and repeat the original run to assess drift. Keep the same attention backend and precision. Include outstanding device work at the end of the timing interval. Record the active switches, prediction density, median and tail latency, throughput and peak memory.
 
 The CPU comparisons establish behavior on the tested fixtures. They do not establish GPU speedups or reproducibility across different machines.
