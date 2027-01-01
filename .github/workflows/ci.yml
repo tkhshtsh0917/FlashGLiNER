@@ -56,4 +56,18 @@ jobs:
             dist/*.whl "gliner2[local,train]==$VERSION" \
             torch==2.14.1 transformers==5.20.2 pytest==9.2.0
           uv pip check --python "$py"
-          "$py" scripts/test_wheel.py "$VERSION"
+          args=()
+          if [[ "$VERSION" == 2.2.2 && "${{ matrix.python }}" == 3.12 ]]; then
+            args=(--write-core-ids "$RUNNER_TEMP/core-ids.txt")
+          fi
+          "$py" scripts/test_wheel.py "$VERSION" "${args[@]}"
+      - name: Check the same core tests with the newer CPU stack
+        if: matrix.python == '3.12' && matrix.gliner2 == '2.2.2'
+        run: |
+          py="$RUNNER_TEMP/core/bin/python"
+          uv venv --python 3.12 "$RUNNER_TEMP/core"
+          uv pip install --python "$py" --torch-backend=cpu \
+            dist/*.whl "gliner2[local,train]==2.2.2" pytest==9.2.0 \
+            torch==2.16.0 transformers==5.27.1 kernels==0.19.3
+          uv pip check --python "$py"
+          "$py" scripts/test_wheel.py 2.2.2 --check-core-ids "$RUNNER_TEMP/core-ids.txt"

@@ -1,17 +1,31 @@
 """Run the tests shipped in the sdist against an installed wheel, outside the checkout."""
 
+import argparse
 import os
 import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from xml.etree import ElementTree
 
 from build_dist import EXAMPLES, ROOT, STEM, TESTS, check_sdist, check_wheel
 
+CORE = sorted(name for name in TESTS if name.startswith("tests/test_"))
 
-def check_results(work, version):
+
+def check_core_pins():
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    pins = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+    for name in ("gliner2", "torch", "transformers", "kernels", "pytest"):
+        actual = installed_version(name).split("+")[0]
+        if actual != pins[name]:
+            raise SystemExit(f"Expected {name}=={pins[name]}, installed {actual}")
+
+
+def check_results(work, version, *, core_only):
     collected = int((work / "collected.txt").read_text())
     report = ElementTree.parse(work / "results.xml")
     cases = report.findall(".//testcase")
@@ -25,16 +39,45 @@ def check_results(work, version):
         Path(name).with_suffix("").as_posix().replace("/", ".")
         for name in TESTS
         if Path(name).name.startswith("test_")
-        and (version == "2.2.2" or "/checkpointing/" not in name)
+        and (name in CORE or (version == "2.2.2" and not core_only))
     }
     actual = {case.attrib["classname"] for case in cases}
     if actual != expected:
         raise SystemExit(f"Unexpected test modules: {actual ^ expected}")
+    core_modules = {
+        Path(name).with_suffix("").as_posix().replace("/", ".") for name in CORE
+    }
+    ids = sorted(
+        (case.attrib["classname"], case.attrib["name"])
+        for case in cases
+        if case.attrib["classname"] in core_modules
+    )
+    if not ids or len(ids) != len(set(ids)):
+        raise SystemExit("Missing or duplicate core test IDs")
     print(f"Verified {collected} tests in {len(actual)} modules for GLiNER2 {version}")
+    return "".join(f"{module}::{name}\n" for module, name in ids)
 
 
 def main():
-    (version,) = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version", help="Installed GLiNER2 version")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--write-core-ids", type=Path, help="Run the full suite and save core test IDs"
+    )
+    selection.add_argument(
+        "--check-core-ids",
+        type=Path,
+        help="Run only the core on the locked stack and compare IDs with the full run",
+    )
+    args = parser.parse_args()
+    version = args.version
+    core_only = args.check_core_ids is not None
+    if (core_only or args.write_core_ids) and version != "2.2.2":
+        parser.error("The cross-stack check requires GLiNER2 2.2.2")
+    if core_only:
+        check_core_pins()
+
     sdist = ROOT / "dist" / f"{STEM}.tar.gz"
     wheel = ROOT / "dist" / f"{STEM}-py3-none-any.whl"
     check_sdist(sdist)
@@ -104,13 +147,19 @@ print(actual, gliner2.__version__)
                 "error",
                 "--confcutdir=.",
                 "--junitxml=results.xml",
-                "tests",
+                *(CORE if core_only else ["tests"]),
             ],
             cwd=work,
             env=env,
             check=True,
         )
-        check_results(work, version)
+        ids = check_results(work, version, core_only=core_only)
+        if args.write_core_ids:
+            args.write_core_ids.write_text(ids)
+        if core_only:
+            if ids != args.check_core_ids.read_text():
+                raise SystemExit("Core test IDs differ from the full run")
+            print("Core test IDs match the full run")
 
 
 if __name__ == "__main__":
