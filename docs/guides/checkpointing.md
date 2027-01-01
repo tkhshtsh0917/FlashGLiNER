@@ -178,7 +178,12 @@ The context temporarily replaces methods on that trainer instance. A bound
 method or `functools.partial(trainer.train, ...)` saved before entry still
 calls the original method. For example, a final save can fail after every
 backward pass succeeded. If you catch that error inside a callback using
-the saved method, the trial can exit normally.
+the saved method, the trial can exit normally. A `train` reference obtained
+inside a trial expires on exit, even if you start another trial.
+
+Keep CPU autocast off throughout a CPU trial. An enclosing
+`torch.autocast("cpu")` can change precision even when the trainer disables
+mixed precision. The guarded backward step rejects that context.
 
 For the one-update CPU example above, you can put the trial in a helper
 that receives a fresh trainer and 32 rows. If you use a callback, have it

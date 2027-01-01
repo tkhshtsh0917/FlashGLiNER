@@ -487,7 +487,7 @@ def _trial(
     original = trainer._backward_one
     update = trainer._optimizer_step
     state = _TrialState()
-    run_train = state.protect("training run")(trainer.train)
+    train = trainer.train
     updating = False
 
     def abort(batch, *, data_loader_step, error):
@@ -584,12 +584,21 @@ def _trial(
         _check_finite_hooks(trainer, current)
         _check_flags(layers, fn, _MODES[25])
 
+    @state.protect("training run")
+    def run_train(*args, **kwargs):
+        # Reject saved trial methods before upstream resets the optimizer.
+        if getattr(trainer, _OWNER, None) is not owner or trainer.train is not run_train:
+            raise RuntimeError("Expired checkpoint trial train method")
+        return train(*args, **kwargs)
+
     @state.protect()
     def backward(batch, step, use_amp, amp_dtype, *, is_last_micro=True):
         nonlocal previous, last_position
         check_installed()
         if not model.training or not encoder.training or not is_last_micro:
             raise RuntimeError("Expected one complete training micro-batch")
+        if not cuda and torch.is_autocast_enabled("cpu"):
+            raise RuntimeError("Disable CPU autocast for the entire trial")
         if use_amp is not cuda or (cuda and amp_dtype is not torch.bfloat16):
             raise RuntimeError("Unexpected autocast mode")
         if (

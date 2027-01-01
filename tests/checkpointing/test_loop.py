@@ -1,5 +1,6 @@
 """Exercise the upstream train loop, including the path that skips OOMs."""
 
+from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,50 @@ from flashgliner.checkpointing.trainer import _trial, checkpoint_trial
 
 from .test_inputs import SMALL
 from .test_training import make_batch
+
+
+@pytest.mark.parametrize("during_next", [False, True])
+def test_train_reference_cannot_outlive_trial(training, during_next):
+    trainer, rows = training
+    with checkpoint_trial(trainer, SMALL, expected_batches=2):
+        old = trainer.train
+        old(train_data=rows)
+    later = partial(old, train_data=rows)
+    optimizer = trainer.optimizer
+
+    def reject():
+        with pytest.raises(RuntimeError, match="Expired checkpoint trial"):
+            later()
+        assert trainer.optimizer is optimizer and trainer.global_step == 2
+
+    if during_next:
+        with checkpoint_trial(trainer, SMALL, expected_batches=2):
+            reject()
+            trainer.train(train_data=rows)
+    else:
+        reject()
+    assert trainer.global_step == 2 and "train" not in vars(trainer)
+
+
+def test_cpu_autocast_cannot_override_trial(training):
+    trainer, _ = training
+    b = make_batch(trainer)
+    with (
+        pytest.raises(RuntimeError, match="earlier"),
+        checkpoint_trial(trainer, SMALL, expected_batches=1) as stats,
+        torch.autocast("cpu"),
+    ):
+        with pytest.raises(RuntimeError, match="CPU autocast"):
+            trainer._backward_one(b, 0, False, None)
+    assert not stats.attempted and not stats.completed
+    assert all(p.grad is None for p in trainer.model.parameters())
+    with (
+        torch.autocast("cpu"),
+        torch.autocast("cpu", enabled=False),
+        checkpoint_trial(trainer, SMALL, expected_batches=1) as stats,
+    ):
+        trainer._backward_one(b, 0, False, None)
+    assert stats.completed == {0: 1}
 
 
 def test_train_and_reject_stale_model(training, tmp_path):
