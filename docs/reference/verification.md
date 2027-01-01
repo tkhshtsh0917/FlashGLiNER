@@ -58,6 +58,7 @@ The checks cover the following cases.
 | Training | Natural, latent and anchorless groups, candidate order, losses, input and parameter gradients, missing gradients, list targets on supported 2.2 releases. |
 | Relations | Ordered metadata, proposal tensors and gradients over randomized masks, spans and ties. |
 | Records | Ordered decoded fields, probabilities, repeated spans, nearby thresholds, exclusive fields, empty inputs and per-sample cache lifetime. |
+| [Inference diagnostics](api.md#inferencediagnostics) | Ordered predictions, empty and nonempty pair batches, per-sample score reuse, delegated groups and session cleanup. |
 | DeBERTa | A two-layer DeBERTa-v2 with random weights and a local tokenizer. Check both candidate pools, inference output, adapter coverage, restoration, loss and gradient bytes, and rejection of Span models. |
 | Installation | All switch combinations with and without the patch, exception cleanup, duplicate owners and common overrides. |
 

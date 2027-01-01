@@ -39,38 +39,48 @@ with inference_harness(model) as session:
 assert request(model) == reference
 ```
 
-This compares the ordered output twice before acceleration, inside the context and after removal. Inspect `session.enabled` and the [fallback counters](../reference/api.md#fallbacks) to see what was installed or skipped. To verify a particular optimization ran, trace the adapter call on a representative input. A request can score many candidates and return no relations. A shared-pool model can return Records without running the Record adapters.
+This compares the ordered output twice before acceleration, inside the context and after removal. Inspect `session.enabled` and the [fallback counters](../reference/api.md#fallbacks) to see what was installed or skipped. To verify a particular optimization ran, [count the work on a representative input](#trace-one-request). A request can score many candidates and return no relations. A shared-pool model can return Records without running the Record adapters.
 
 !!! note "Check offsets against the original text"
     GLiNER2 2.1.0 may append a period during preprocessing, including after a Japanese full stop (`。`). A prediction that reaches this extra character can end one position past the original text. FlashGLiNER preserves upstream offsets. If your application slices the input, verify that each reported span is in bounds and that the slice matches the returned text.
 
 ## Trace one request
 
-For a diagnostic run on the dedicated extractor above, temporarily count
-entries into the compact relation generator. This example uses a private
-method of the current adapter. Keep the probe outside timing loops.
+Run the same request once with diagnostics. This example also opts in to
+group decoding so you can check whether the request reached that adapter.
+Omit `group_decode=True` to inspect the defaults.
 
 ```python
-from unittest.mock import patch
+from flashgliner.diagnostics import InferenceDiagnostics
 
-with inference_harness(model) as session:
-    generator = model.relation_pair_generator
-    if "relations" in session.enabled:
-        with patch.object(generator, "_compact", wraps=generator._compact) as compact:
-            prediction = request(model)
-            print("Compact calls", compact.call_count)
-    else:
-        prediction = request(model)
-    print("Installed", session.enabled)
-    print("Fallbacks", dict(session.fallbacks))
+stats = InferenceDiagnostics()
+with inference_harness(model, group_decode=True, diagnostics=stats) as session:
+    prediction = request(session.model)
 
 assert prediction == reference
+print("Installed", session.enabled)
+print("Fallbacks", dict(session.fallbacks))
+counts = stats.snapshot()
+print(counts)
+if counts["cache_lookups"]:
+    print("Score reuse", counts["cache_hits"] / counts["cache_lookups"])
 ```
 
-A positive count shows that the compact generator ran. Routed or noncompact
-calls can still go upstream. Check the fallback counters separately. The
-final number of predictions cannot tell you how many candidates were scored.
-Both contexts remove their temporary changes on exit.
+| Question | How to read the result |
+| --- | --- |
+| Did the relation adapter do work even though I got no relations? | A positive `compact_pairs` means it returned candidate pairs. If only `compact_calls` is positive, it returned empty batches. Check `relations.routed` and `relations.noncompact` for calls handled upstream. |
+| Did a Record reuse a score? | `cache_hits` counts repeat lookups. Three eligible requests for one key within a sample give three lookups and two hits. A shared pool skips the cache altogether, even when Records appear in the output. |
+| Should I time group decoding? | Start with requests where `nonempty_groups` is positive. An eligible group can be empty, and a nonempty group can still produce no output. An exclusive field sends its whole group upstream. |
+
+Use a fresh collector for each context and run requests serially. Several
+requests in one context contribute to the same totals. Read the
+[diagnostic counters](../reference/api.md#inferencediagnostics) only after a
+successful exit. Let errors propagate out of the context.
+
+Repeat timing runs **without** `diagnostics`. Compare identical inputs,
+feature settings and ordered outputs. To test a feature, vary just that
+switch. Python counts alone cannot establish elapsed time, GPU transfers
+or which attention kernel ran.
 
 ## Group decoding
 

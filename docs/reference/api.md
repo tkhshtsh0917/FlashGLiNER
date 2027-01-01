@@ -9,16 +9,18 @@
 ## inference_harness
 
 ```text
-inference_harness(model, *, relations=True, records=True, group_decode=False)
+inference_harness(model, *, relations=True, records=True, group_decode=False, diagnostics=None)
 ```
 
-A context manager for one idle GLiNER2 boundary extractor in evaluation mode. All switches are independent and require booleans. Use the model's usual extraction methods within the context. The context does not apply or remove the process-wide Record patch.
+A context manager for one idle GLiNER2 boundary extractor in evaluation mode. The three feature switches are independent and require booleans. Use the model's usual extraction methods within the context. The context does not apply or remove the process-wide Record patch.
 
 | Argument | Behavior when enabled |
 | --- | --- |
 | `relations` | Transfer compact relation metadata together. Routed and noncompact generation stay upstream. |
 | `records` | Cache candidate probabilities for a single sample's Record decode. A different candidate object bypasses the cache. |
 | `group_decode` | Batch field reads for nonexclusive Record groups. |
+
+Pass `diagnostics=None` (default) or a fresh [InferenceDiagnostics](#inferencediagnostics) object. Collecting counts leaves all feature settings unchanged.
 
 Invalid input types or overrides on active paths raise `TypeError`. Training mode raises `ValueError`. An unsupported version or a second context on the same model raises `RuntimeError`.
 
@@ -30,7 +32,7 @@ Invalid input types or overrides on active paths raise `TypeError`. Training mod
 | `version` | GLiNER2 version seen at installation. |
 | `backend` | Value of `model.encoder.config._attn_implementation` at entry, or `None`. All three tested DeBERTa backends reported `eager`. Check the encoder class and use a CUDA profiler to confirm which kernel ran. |
 | `requested` | Tuple of selected features. |
-| `enabled` | Tuple of adapters installed on the model at context entry. A request can bypass them. Trace the adapter calls to confirm use on a given input. |
+| `enabled` | Tuple of adapters installed on the model at context entry. A request can bypass them. Use diagnostic counters to confirm activity on a given input. |
 | `fallbacks` | Cumulative reason counts. Use `dict(session.fallbacks)` for a snapshot. |
 
 ### Fallbacks
@@ -46,6 +48,32 @@ The final prediction count can also mislead. In our [eight-sentence test](verifi
 | `relations.routed`, `relations.noncompact` | The generator received routing information or a noncompact request. |
 | `records.outside`, `records.other_candidates` | A score lookup has no active cache or uses other candidates. |
 | `group_decode.exclusive`, `group_decode.training` | The original group decoder handles the group or the model has switched to training. |
+
+## InferenceDiagnostics
+
+Import `InferenceDiagnostics` from `flashgliner.diagnostics`. Dedicate
+one instance to one serial harness session. `snapshot()` returns an
+independent `dict[str, int]` of totals for all samples and requests.
+
+| Key | What increments the count |
+| --- | --- |
+| `compact_calls` | Each successful return from compact relation generation, including an empty batch. |
+| `compact_pairs` | Each candidate pair returned by those calls, before final predictions. |
+| `cache_lookups` | Each Record score lookup in the current sample's cache for the same candidate object. |
+| `cache_hits` | Each such lookup with an existing key, including a cached zero or `None`. |
+| `eligible_groups` | Each group entering the nonexclusive decoder in evaluation mode, including empty groups. |
+| `nonempty_groups` | Each eligible group with at least one instance, before thresholding. |
+
+All keys start at zero. A zero can also mean the adapter was disabled or
+the call went upstream. Check `session.enabled` and [fallbacks](#fallbacks).
+For a worked example, [trace one request](../guides/inference.md#trace-one-request).
+
+The collector retains only aggregate counts after successful exit. It
+stores no inputs, model references or tensors. Calling `snapshot()` before
+completion or after an escaping exception raises `RuntimeError`. Once
+collection starts, reuse raises `RuntimeError` even if setup or extraction
+fails. The collector cannot detect exceptions swallowed inside the context.
+Concurrent requests within a diagnostic session are unsupported.
 
 ## fast_records
 
