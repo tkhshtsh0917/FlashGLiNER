@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- Pass an optional `InferenceDiagnostics` from `flashgliner.diagnostics` to
+  `inference_harness`. Inspect compact relation pairs, Record score reuse
+  and eligible groups after a successful serial session. The default
+  feature switches and `InferenceSession` fields stay the same.
+- Reject a saved trial `train` method after its context exits. Guarded CPU
+  backward steps also reject an enclosing CPU autocast context.
+- Preview checkpoint choices across a sequence of collated CPU batches
+  using the existing policy API.
+- Link the packaged README to the matching release's documentation.
+
 ## 0.2.0
 
 ### Experimental activation checkpointing

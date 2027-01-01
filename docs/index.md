@@ -11,7 +11,7 @@ Reduce repeated reads from the GPU when training with Records or extracting rela
 
 [Install FlashGLiNER](install.md){ .md-button }
 
-[Release notes and downloads](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.2.0)
+[Release notes and downloads](https://github.com/tkhshtsh0917/FlashGLiNER/releases/tag/v0.3.0)
 
 </div>
 

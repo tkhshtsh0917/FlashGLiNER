@@ -27,14 +27,14 @@ environment, run `python -m pip install "pytest==9.2.0"` and skip the
 install command below.
 
 Otherwise, start with a fresh virtual environment. If another build of
-FlashGLiNER 0.2.0 is already installed, pip may keep it. Run this command
+FlashGLiNER 0.3.0 is already installed, pip may keep it. Run this command
 in the directory containing the verified release wheel.
 
 ```bash
-python -m pip install "./flashgliner-0.2.0-py3-none-any.whl[train]" "gliner2==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
+python -m pip install "./flashgliner-0.3.0-py3-none-any.whl[train]" "gliner2==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
 ```
 
-In the same environment, change to the root of the extracted 0.2.0 source
+In the same environment, change to the root of the extracted 0.3.0 source
 distribution or matching checkout. Do not install `.` from that directory.
 Run the tests against the installed package in isolated Python.
 
@@ -372,7 +372,7 @@ With uv available, run the following in a checkout. The build script stages an e
 
 ```bash
 python scripts/build_dist.py
-python -m pip install --force-reinstall --no-deps dist/flashgliner-0.2.0-py3-none-any.whl
+python -m pip install --force-reinstall --no-deps dist/flashgliner-0.3.0-py3-none-any.whl
 python scripts/test_wheel.py "$version"
 ```
 
@@ -389,8 +389,8 @@ and verify their paths and SHA-256 digests before comparing them. Replace the
 paths below with the exact files. The script accepts identical inputs.
 
 ```sh
-base=/path/to/baseline/flashgliner-0.1.0-py3-none-any.whl
-trial=/path/to/candidate/flashgliner-0.2.0-py3-none-any.whl
+base=/path/to/baseline/flashgliner-0.2.0-py3-none-any.whl
+trial=/path/to/candidate/flashgliner-0.3.0-py3-none-any.whl
 shasum -a 256 "$base" "$trial"
 python scripts/compare_wheels.py "$base" "$trial"
 ```

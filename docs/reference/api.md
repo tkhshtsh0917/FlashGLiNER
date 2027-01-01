@@ -84,7 +84,7 @@ See [training](../guides/training.md) for the recommended lifetime and notebook 
 ## Checkpointing trial
 
 !!! warning "Experimental API"
-    FlashGLiNER 0.2.0 adds `flashgliner.checkpointing`.
+    FlashGLiNER 0.2.0 introduced `flashgliner.checkpointing`.
     Follow the [trial setup](../install.md#checkpointing-trials) for the
     required dependency versions. The experimental API may change.
 
