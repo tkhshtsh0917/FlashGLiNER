@@ -234,3 +234,49 @@ def test_empty_output_does_not_identify_candidate_work(relations):
         assert "relations" in session.enabled
         assert extract() == expected
     assert (stats.snapshot()["compact_pairs"] > 0) == relations
+
+
+@pytest.mark.parametrize("pool", ["shared", "per_query"])
+@pytest.mark.parametrize("threshold", [0.0, 1.0])
+def test_comparison_example(pool, threshold):
+    from pathlib import Path
+    from runpy import run_path
+
+    example = Path(__file__).resolve().parents[1] / "examples/verify_inference.py"
+    compare = run_path(str(example))["compare_request"]
+    model = make_model(pool)
+    schema = model.create_schema()
+    shop = schema.structure("shop", mode="natural", anchor="name")
+    shop.field("name", dtype="str")
+    shop.field("products", dtype="list", cardinality="zero_or_more")
+    schema.relations(["sells"])
+    calls = []
+
+    def request(extractor):
+        calls.append(extractor)
+        return extractor.extract(
+            TEXT,
+            schema,
+            threshold=threshold,
+            include_confidence=True,
+            include_spans=True,
+        )
+
+    default, grouped = compare(model, request)
+    assert calls == [model] * 10
+    assert not default["group_decode"] and grouped["group_decode"]
+    assert default["counts"]["eligible_groups"] == 0
+    for report in (default, grouped):
+        assert report["counts"]["compact_pairs"] > 0
+        if pool == "shared":
+            assert report["enabled"] == ("relations",)
+            assert report["fallbacks"]["records.pool"] == 1
+            assert report["counts"]["cache_lookups"] == 0
+        else:
+            assert report["requested"] == report["enabled"]
+            assert not report["fallbacks"]
+            assert (report["counts"]["cache_lookups"] > 0) == (threshold == 0.0)
+    if pool == "shared":
+        assert grouped["fallbacks"]["group_decode.pool"] == 1
+    else:
+        assert grouped["counts"]["nonempty_groups"] > 0

@@ -56,9 +56,11 @@ TESTS = {
         "checkpointing/test_training",
     )
 }
+EXAMPLES = {"examples/verify_inference.py"}
 LICENSES = {"LICENSE", "LICENSE-gliner2"}
 SOURCE = (
     MODULES
+    | EXAMPLES
     | TESTS
     | LICENSES
     | {"pyproject.toml", "README.md", "MANIFEST.in", "CHANGELOG.md"}
@@ -106,6 +108,7 @@ def check_sdist(path):
     generated = {"PKG-INFO", "setup.cfg", "flashgliner.egg-info/SOURCES.txt"}
     dirs = {
         STEM,
+        prefix + "examples",
         prefix + "flashgliner",
         prefix + "tests",
         prefix + "tests/checkpointing",

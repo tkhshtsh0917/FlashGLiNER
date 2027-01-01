@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-from build_dist import ROOT, STEM, TESTS, check_sdist, check_wheel
+from build_dist import EXAMPLES, ROOT, STEM, TESTS, check_sdist, check_wheel
 
 
 def check_results(work, version):
@@ -41,9 +41,9 @@ def main():
     check_wheel(wheel)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        (work / "tests/checkpointing").mkdir(parents=True)
         with tarfile.open(sdist) as archive:
-            for name in TESTS:
+            for name in TESTS | EXAMPLES:
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
                 (work / name).write_bytes(archive.extractfile(f"{STEM}/{name}").read())
         env = {
             **{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")},
