@@ -95,6 +95,7 @@ def installed(t, fast):
                 t.model._classification_loss,
                 t.model.boundary_head._compute_losses,
             ) == original
+            assert "_call_impl" not in vars(t.model)
             assert "_record_failed_batch" not in vars(t)
             assert "_flashgliner_checkpoint_trial" not in vars(t)
             assert all(layer.gradient_checkpointing for layer in t.model.encoder.layers)
@@ -867,7 +868,9 @@ def test_caught_trial_failure_blocks_all_paths(tmp_path, site, verify):
     assert not t.optimizer.state and t.global_step == 0
 
 
-@pytest.mark.parametrize("path", ["direct", "timing", "backward"])
+@pytest.mark.parametrize(
+    "path", ["direct", "timing", "backward", "timing_backward", "flushed"]
+)
 def test_training_combined_overflow(tmp_path, path):
     t, _ = _fresh(tmp_path)
     data = rows("North")
@@ -880,10 +883,19 @@ def test_training_combined_overflow(tmp_path, path):
     def logits(module, args, out):
         return out * 0 + 1e38
 
+    delayed = path in ("timing_backward", "flushed")
+    count = 2 if path == "flushed" else 1
+    failure = (
+        pytest.raises(FloatingPointError, match="non-finite micro-batch")
+        if delayed
+        else pytest.raises(RuntimeError, match="Nonfinite loss")
+    )
+    if path == "flushed":
+        failure = pytest.raises(RuntimeError, match="Nonfinite loss or gradient norm")
     with (
         installed(t, True),
-        pytest.raises(RuntimeError, match="Nonfinite loss"),
-        control(t, 25, path != "timing") as stats,
+        failure,
+        control(t, 25, not delayed and path != "timing", count) as stats,
     ):
         if path == "timing":
             # Satisfy the trial's backward count before the direct call.
@@ -893,15 +905,28 @@ def test_training_combined_overflow(tmp_path, path):
             t.model.boundary_head.register_forward_hook(large),
             t.model.classifier.register_forward_hook(logits),
         ):
-            if path == "backward":
+            if delayed:
+                reported = t._backward_one(b, 0, False, None)
+                assert reported.item() == 0 and not t._loss_finite_flag
+                assert torch.isinf(t._last_train_outputs.total_loss)
+                assert t._skip_counter.item() == 1
+                t.model.zero_grad(set_to_none=True)
+            elif path == "backward":
                 t._backward_one(b, 0, False, None)
             else:
                 result = t.model(batch=b)
                 assert path == "timing"
                 assert torch.isfinite(result.losses["classification_loss"])
                 assert torch.isinf(result.total_loss)
-        assert path == "timing"
-    assert stats.completed.total() == int(path == "timing")
+        if path == "flushed":
+            with pytest.raises(FloatingPointError, match="non-finite micro-batch"):
+                t._flush_delayed_counters()
+            assert t._skip_counter.item() == 0
+            loss = t._backward_one(b, 1, False, None)
+            assert torch.isfinite(loss) and t._loss_finite_flag
+            t.model.zero_grad(set_to_none=True)
+        assert path == "timing" or delayed
+    assert stats.completed.total() == (count if path == "timing" or delayed else 0)
     assert all(p.grad is None for p in t.model.parameters())
 
 
