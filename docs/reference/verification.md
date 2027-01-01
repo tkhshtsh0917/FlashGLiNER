@@ -382,11 +382,16 @@ deselections fail the check.
 
 ## Compare two wheels
 
-To compare two trusted wheels from the checkout, run this command in the
-same pinned CPU environment. Build in a clean checkout. The build replaces
-same-named artifacts in `dist/`. Keep the two files in separate directories
-and verify their paths and SHA-256 digests before comparing them. Replace the
-paths below with the exact files. The script accepts identical inputs.
+This comparison requires the [CPU checkpointing environment](../install.md#checkpointing-trials)
+with GLiNER2 2.2.2, PyTorch 2.14.1, Transformers 5.20.2 and pytest 9.2.0.
+The script runs the baseline wheel with all 25 layers checkpointed. It
+compares the candidate's full, fixed 14-layer and AUTO runs against that
+same baseline.
+
+Run the command from a clean checkout using two trusted wheels. Keep them
+in separate directories because each build replaces same-named files in
+`dist/`. Replace the paths below and verify both SHA-256 digests before
+running the comparison. The script accepts identical inputs.
 
 ```sh
 base=/path/to/baseline/flashgliner-0.2.0-py3-none-any.whl

@@ -69,7 +69,7 @@ if counts["cache_lookups"]:
 | Question | How to read the result |
 | --- | --- |
 | Did the relation adapter do work even though I got no relations? | A positive `compact_pairs` means it returned candidate pairs. If only `compact_calls` is positive, it returned empty batches. Check `relations.routed` and `relations.noncompact` for calls handled upstream. |
-| Did a Record reuse a score? | `cache_hits` counts repeat lookups. Three eligible requests for one key within a sample give three lookups and two hits. A shared pool skips the cache altogether, even when Records appear in the output. |
+| Did a Record reuse a score? | `cache_hits` counts repeat lookups. Looking up the same key three times while decoding one sample gives three lookups and two hits. The next sample starts with an empty cache. A shared pool skips the cache altogether, even when Records appear in the output. |
 | Should I time group decoding? | Start with requests where `nonempty_groups` is positive. An eligible group can be empty, and a nonempty group can still produce no output. An exclusive field sends its whole group upstream. |
 
 Use a fresh collector for each context and run requests serially. Several
