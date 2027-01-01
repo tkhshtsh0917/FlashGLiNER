@@ -378,3 +378,27 @@ def test_cache_counts_only_matching_candidates(value):
     assert fallbacks == ["records.outside", "records.other_candidates"]
     assert stats.snapshot()["cache_lookups"] == 2
     assert stats.snapshot()["cache_hits"] == 1
+
+
+def test_routing_delegates_and_saved_method_cannot_change_snapshot(extractor):
+    stats = InferenceDiagnostics()
+    args = (object(), [], [])
+    routing = object()
+    original = extractor.relation_pair_generator
+    with inference_harness(extractor, diagnostics=stats) as session:
+        adapter = extractor.relation_pair_generator
+        saved = adapter.generate_batched
+        with patch.object(
+            TypedRelationPairGenerator, "generate_batched", autospec=True
+        ) as upstream:
+            result = saved(*args, compact=True, routing=routing)
+            assert result is upstream.return_value
+            upstream.assert_called_once_with(
+                adapter, *args, compact=True, routing=routing
+            )
+        assert session.fallbacks == {"relations.routed": 1}
+    assert extractor.relation_pair_generator is original
+    assert not any(stats.snapshot().values())
+    with patch.object(adapter, "_compact", return_value=[object()]):
+        saved(*args, compact=True)
+    assert not any(stats.snapshot().values())

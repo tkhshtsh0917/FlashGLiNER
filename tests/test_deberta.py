@@ -3,6 +3,7 @@
 import json
 import random
 import warnings
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -73,6 +74,15 @@ def make_model(pool="per_query", *, architecture="boundary"):
         ).eval()
 
 
+def shop_schema(model):
+    schema = model.create_schema()
+    shop = schema.structure("shop", mode="natural", anchor="name")
+    shop.field("name", dtype="str")
+    shop.field("products", dtype="list", cardinality="zero_or_more")
+    schema.relations(["sells"])
+    return schema
+
+
 @pytest.mark.parametrize("pool", ["shared", "per_query"])
 @torch.no_grad()
 def test_boundary_inference(pool):
@@ -81,11 +91,7 @@ def test_boundary_inference(pool):
     generator = model.relation_pair_generator
     decode = model._decode_records
     score = model._candidate_span_probability
-    schema = model.create_schema()
-    shop = schema.structure("shop", mode="natural", anchor="name")
-    shop.field("name", dtype="str")
-    shop.field("products", dtype="list", cardinality="zero_or_more")
-    schema.relations(["sells"])
+    schema = shop_schema(model)
 
     def extract():
         # Exercise both decoders even with untrained weights.
@@ -236,20 +242,22 @@ def test_empty_output_does_not_identify_candidate_work(relations):
     assert (stats.snapshot()["compact_pairs"] > 0) == relations
 
 
+@pytest.fixture(params=[0, 1], ids=["normal", "optimized"])
+def compare_request(request):
+    example = Path(__file__).resolve().parents[1] / "examples/verify_inference.py"
+    namespace = {}
+    exec(
+        compile(example.read_bytes(), str(example), "exec", optimize=request.param),
+        namespace,
+    )
+    return namespace["compare_request"]
+
+
 @pytest.mark.parametrize("pool", ["shared", "per_query"])
 @pytest.mark.parametrize("threshold", [0.0, 1.0])
-def test_comparison_example(pool, threshold):
-    from pathlib import Path
-    from runpy import run_path
-
-    example = Path(__file__).resolve().parents[1] / "examples/verify_inference.py"
-    compare = run_path(str(example))["compare_request"]
+def test_comparison_example(compare_request, pool, threshold):
     model = make_model(pool)
-    schema = model.create_schema()
-    shop = schema.structure("shop", mode="natural", anchor="name")
-    shop.field("name", dtype="str")
-    shop.field("products", dtype="list", cardinality="zero_or_more")
-    schema.relations(["sells"])
+    schema = shop_schema(model)
     calls = []
 
     def request(extractor):
@@ -262,7 +270,7 @@ def test_comparison_example(pool, threshold):
             include_spans=True,
         )
 
-    default, grouped = compare(model, request)
+    default, grouped = compare_request(model, request)
     assert calls == [model] * 10
     assert not default["group_decode"] and grouped["group_decode"]
     assert default["counts"]["eligible_groups"] == 0
@@ -280,3 +288,67 @@ def test_comparison_example(pool, threshold):
         assert grouped["fallbacks"]["group_decode.pool"] == 1
     else:
         assert grouped["counts"]["nonempty_groups"] > 0
+
+
+@pytest.mark.parametrize(
+    ("position", "change", "error", "match"),
+    [
+        (1, float("nan"), ValueError, "upstream call 1"),
+        (2, 1, RuntimeError, "Upstream results differ"),
+        (3, "order", ValueError, "group_decode=False, diagnostics=False"),
+        (4, 1, ValueError, "after removing"),
+        (5, float("inf"), ValueError, "diagnostics=True"),
+        (7, "span", ValueError, "group_decode=True, diagnostics=False"),
+        (9, 0.51, ValueError, "group_decode=True, diagnostics=True"),
+        (10, 1, ValueError, "after removing"),
+    ],
+)
+def test_comparison_stops_at_first_difference(
+    compare_request, extractor, position, change, error, match
+):
+    original = extractor.relation_pair_generator
+    calls = 0
+
+    def request(model):
+        nonlocal calls
+        calls += 1
+        items = [{"span": [0, 2], "score": 0.5}, {"span": [2, 3], "score": 0.5}]
+        if calls == position:
+            if change == "order":
+                items.reverse()
+            elif change == "span":
+                items[0]["span"][0] += 1
+            else:
+                items[0]["score"] = change
+        return items
+
+    with pytest.raises(error, match=match):
+        compare_request(extractor, request)
+    assert calls == position
+    assert extractor.relation_pair_generator is original
+
+
+def test_comparison_propagates_errors_and_checks_status(compare_request, extractor):
+    original = extractor.relation_pair_generator
+
+    def request(model):
+        if model.relation_pair_generator is not original:
+            raise OSError("extraction failed")
+        return {}
+
+    with pytest.raises(OSError, match="extraction failed"):
+        compare_request(extractor, request)
+    assert extractor.relation_pair_generator is original
+    with pytest.raises(TypeError, match="prediction"):
+        compare_request(extractor, lambda model: None)
+
+    # Simulate a change in availability despite matching output.
+    flags = iter([True, True, True, False, True, True])
+
+    def toggle(model):
+        model.enable_relations = next(flags)
+        return {}
+
+    with pytest.raises(ValueError, match="adapter status"):
+        compare_request(extractor, toggle)
+    assert extractor.relation_pair_generator is original

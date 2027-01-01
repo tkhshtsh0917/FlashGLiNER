@@ -311,3 +311,33 @@ def test_diagnostics_do_not_retain_extractor_or_candidates(extractor):
     gc.collect()
     assert all(ref() is None for ref in refs)
     assert stats.snapshot()["compact_pairs"] == 1
+
+
+def test_teardown_failure_invalidates_diagnostics(extractor, monkeypatch):
+    from contextlib import contextmanager
+
+    from flashgliner import record_cache
+
+    original = record_cache.cached_record_scores
+
+    @contextmanager
+    def fail_on_exit(*args, **kwargs):
+        with original(*args, **kwargs):
+            yield
+        raise RuntimeError("teardown failed")
+
+    before = snapshot(extractor)
+    stats = InferenceDiagnostics()
+    with monkeypatch.context() as changes:
+        changes.setattr(record_cache, "cached_record_scores", fail_on_exit)
+        with (
+            pytest.raises(RuntimeError, match="teardown failed"),
+            inference_harness(extractor, group_decode=True, diagnostics=stats),
+        ):
+            pass
+    assert snapshot(extractor) == before
+    with pytest.raises(RuntimeError, match="No completed"):
+        stats.snapshot()
+    with inference_harness(extractor, group_decode=True):
+        pass
+    assert snapshot(extractor) == before
