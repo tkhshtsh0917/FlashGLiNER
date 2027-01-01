@@ -169,7 +169,11 @@ and [CUDA trial settings](#prepare-a-cuda-trial) instead.
 
 ## Use the guarded training path
 
-**Call `trainer.train(...)` inside the trial. Catch exceptions outside it.**
+**For a fresh run, call `trainer.train(...)` inside the trial.**
+To continue an interrupted run, use a [manual update loop](#what-a-restart-test-covers)
+that preserves the restored optimizer state.
+
+**Catch exceptions outside the trial.**
 The context temporarily replaces methods on that trainer instance. A bound
 method or `functools.partial(trainer.train, ...)` saved before entry still
 calls the original method. For example, a final save can fail after every
@@ -651,6 +655,13 @@ separately from optimizer updates. The instrumentation affects timing.
 | Adaptive | 0, 14 or 25 | 25, 39 or 50 |
 
 ## What a restart test covers
+
+The restart tests use a **manual update loop**. In GLiNER2 2.2.2,
+`trainer.train()` creates a new data loader, optimizer and scheduler
+and resets the step and epoch to zero. Calling it after restoring a
+checkpoint starts a new optimization run with the loaded weights.
+To continue the same run, use a loop that preserves the restored
+training state and picks up at the next batch.
 
 **Resuming training.** The 12-update CPU test restarts AUTO in two separate
 runs. One resumes after update 2, immediately before the switch from 14 to
