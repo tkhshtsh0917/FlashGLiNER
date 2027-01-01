@@ -9,9 +9,9 @@ you nothing about the time saved.
 [Install the release wheel](../install.md#from-github-releases) with
 `gliner2==2.2.2` in a fresh environment. Download the matching source
 distribution from the same release and verify both files against
-`SHA256SUMS`. Copy `examples/verify_inference.py` from the unpacked
-source distribution next to your script. The example is also in the
-matching Git tag. The wheel installs the library only.
+`SHA256SUMS`. Copy
+[`examples/verify_inference.py`](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/examples/verify_inference.py)
+from the unpacked source distribution next to your script. The wheel installs the library only.
 
 Pick **one** of the examples below. Each uses CPU and downloads a pinned
 public model on first use. For offline runs, replace `snapshot_download(...)`
@@ -113,6 +113,21 @@ def request(extractor):
 for report in compare_request(model, request):
     print(report)
 ```
+
+## Read the two reports
+
+In a CPU check with GLiNER2 2.2.2, PyTorch 2.14.1 and Transformers
+5.20.2, both pinned examples matched their respective upstream outputs.
+Here is how we chose what to investigate next.
+
+| Request | Default adapters | With group decoding | Interpretation |
+| --- | --- | --- | --- |
+| Fastino | 1 compact pair | 1 compact pair, `group_decode.pool` | Only the relation adapter ran. There is little pair metadata to batch here. |
+| Japanese job posting | 128 compact pairs, 4 lookups, 0 hits | Same pairs and lookups, 1 nonempty group | Group decoding handled work. Neither setting reused a score on this input. |
+
+These are observations on two inputs. Use the counts from your own run
+to choose workloads for timing. A different count alone does not imply a
+regression.
 
 ## Use your own input
 

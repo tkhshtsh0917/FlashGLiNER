@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Compare an inference request against GLiNER2 before timing. Find
+  `examples/verify_inference.py` in the source distribution and Git tag.
+  The guide includes CPU examples for Fastino and Japanese ModernBERT.
+- Keep the inference guide's output checks active under `python -O`.
+  Check diagnostics separately from the group decoding switch.
+- Compare core test IDs across two CPU dependency stacks in CI.
+  The experimental checkpointing trials keep their existing requirements.
+- Keep the library modules, public API and dependency requirements unchanged.
+
 ## 0.3.0
 
 - Pass an optional `InferenceDiagnostics` from `flashgliner.diagnostics` to
