@@ -32,11 +32,14 @@ def request(extractor):
 
 
 reference = request(model)
-assert request(model) == reference
+if request(model) != reference:
+    raise RuntimeError("Upstream predictions differ. Check reproducibility first.")
 with inference_harness(model) as session:
-    assert request(session.model) == reference
+    if request(session.model) != reference:
+        raise ValueError("Predictions changed inside the context")
     print(session.enabled, dict(session.fallbacks))
-assert request(model) == reference
+if request(model) != reference:
+    raise ValueError("Predictions changed after removal")
 ```
 
 This compares the ordered output twice before acceleration, inside the context and after removal. Inspect `session.enabled` and the [fallback counters](../reference/api.md#fallbacks) to see what was installed or skipped. To verify a particular optimization ran, [count the work on a representative input](#trace-one-request). A request can score many candidates and return no relations. A shared-pool model can return Records without running the Record adapters.
@@ -46,18 +49,20 @@ This compares the ordered output twice before acceleration, inside the context a
 
 ## Trace one request
 
-Run the same request once with diagnostics. This example also opts in to
-group decoding so you can check whether the request reached that adapter.
-Omit `group_decode=True` to inspect the defaults.
+Run [the comparison above](#compare-the-same-request) first to define
+`model`, `request` and `reference`. Keep the default adapters and add
+diagnostics for one request. The group counters stay at zero until
+you opt in to [group decoding](#group-decoding).
 
 ```python
 from flashgliner.diagnostics import InferenceDiagnostics
 
 stats = InferenceDiagnostics()
-with inference_harness(model, group_decode=True, diagnostics=stats) as session:
+with inference_harness(model, diagnostics=stats) as session:
     prediction = request(session.model)
 
-assert prediction == reference
+if prediction != reference:
+    raise ValueError("Predictions changed with diagnostics")
 print("Installed", session.enabled)
 print("Fallbacks", dict(session.fallbacks))
 counts = stats.snapshot()
@@ -84,13 +89,18 @@ or which attention kernel ran.
 
 ## Group decoding
 
+Start with the [same request and reference](#compare-the-same-request).
 Set `group_decode=True` to read probabilities and field choices together for nonexclusive Record groups. Each row keeps its original scoring and tie order. Exclusive fields still use the upstream group decoder.
 
 ```python
 with inference_harness(model, group_decode=True) as session:
-    assert request(session.model) == reference
+    if request(session.model) != reference:
+        raise ValueError("Predictions changed inside the context")
     print(dict(session.fallbacks))
 ```
+
+To trace this configuration, add `group_decode=True` to the context in
+[Trace one request](#trace-one-request) and use a fresh collector.
 
 Try this on sparse and dense requests. Savings depend on how many candidates the model evaluates. A long document with few predicted Records may benefit less than a shorter, denser one.
 
