@@ -125,11 +125,26 @@ Here is how we chose what to investigate next.
 | Fastino | 1 compact pair | 1 compact pair, `group_decode.pool` | Only the relation adapter ran. There is little pair metadata to batch here. |
 | Japanese job posting | 128 compact pairs, 4 lookups, 0 hits | Same pairs and lookups, 1 nonempty group | Group decoding handled work. Neither setting reused a score on this input. |
 
+A fallback can occur during setup. For example, `records.pool` appears
+in the Fastino reports because the shared pool prevents installation
+of the Record adapter. The request itself asks only for relations.
+
 These are observations on two inputs. Use the counts from your own run
 to choose workloads for timing. A different count alone does not imply a
 regression.
 
 ## Use your own input
+
+Start a fresh Python process or restart your notebook kernel. Skip any
+cell or startup code that calls `fast_records.apply()`, including the
+[standalone notebook version](training.md#use-a-single-file-in-colab).
+This training patch affects every Record head in the process.
+`compare_request` leaves it active, so even the two baseline calls
+can use patched code.
+
+Keep GLiNER2's default `strict_extraction=True`. With `False`, GLiNER2
+can turn a decoding error into an empty prediction (`{}`). If the
+baseline is also empty, the comparison can pass despite the error.
 
 Pass an idle, unwrapped boundary extractor in evaluation mode. Replace
 `request` with a function that calls its argument once and returns the
