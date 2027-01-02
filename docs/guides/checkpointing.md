@@ -1,6 +1,6 @@
 # Verify selective checkpointing
 
-!!! warning "Experimental in 0.4.0"
+!!! warning "Experimental in 0.5.0"
     Follow the [trial setup](../install.md#checkpointing-trials) for
     GLiNER2 2.2.2 and PyTorch 2.14.1. Installing FlashGLiNER leaves training
     unchanged. Measure safe limits on your own hardware before enabling
@@ -668,7 +668,7 @@ use the instructions for your GLiNER2 version.
 - **Source build.** Follow the [CPU checkout setup](../install.md#development-checkout).
   It includes pytest and runs the same checks.
 
-Run from the matching 0.4.0 checkout or extracted source distribution.
+Run from the matching 0.5.0 checkout or extracted source distribution.
 The `-I` flag keeps the current directory off Python's initial import path
 and ignores `PYTHONPATH`. Keep these shell settings for the CPU examples.
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- Check two CPU Record training updates against unmodified GLiNER2. The
+  offline example verifies known positives, compares gradients and AdamW
+  state, then repeats the check after removing the patch. Use the installed
+  package or a standalone file. Find `examples/verify_record_training.py`
+  in the source distribution and Git tag.
+- Explain when preprocessing warnings make an inference comparison
+  inconclusive. Test key order, fallback changes and diagnostic ordering.
+- Check the locked dependency versions inside the isolated wheel test
+  process. Keep the library modules, public API and requirements unchanged.
+
 ## 0.4.0
 
 - Compare an inference request against GLiNER2 before timing. Find

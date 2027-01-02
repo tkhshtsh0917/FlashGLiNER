@@ -11,7 +11,7 @@ you nothing about the time saved.
 distribution (`flashgliner-0.5.0.tar.gz`) from the same release. GitHub’s
 automatic source archives have different checksums. Verify both files against
 `SHA256SUMS`. Copy
-[`examples/verify_inference.py`](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/examples/verify_inference.py)
+[`examples/verify_inference.py`](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.5.0/examples/verify_inference.py)
 from the unpacked source distribution next to your script. The wheel installs the library only.
 
 Pick **one** of the examples below. Each uses CPU and downloads a pinned

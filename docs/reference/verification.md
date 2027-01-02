@@ -27,14 +27,14 @@ environment, run `python -m pip install "pytest==9.2.0"` and skip the
 install command below.
 
 Otherwise, start with a fresh virtual environment. If another build of
-FlashGLiNER 0.4.0 is already installed, pip may keep it. Run this command
+FlashGLiNER 0.5.0 is already installed, pip may keep it. Run this command
 in the directory containing the verified release wheel.
 
 ```bash
-python -m pip install "./flashgliner-0.4.0-py3-none-any.whl[train]" "gliner2==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
+python -m pip install "./flashgliner-0.5.0-py3-none-any.whl[train]" "gliner2==$version" torch==2.14.1 transformers==5.20.2 pytest==9.2.0
 ```
 
-In the same environment, change to the root of the extracted 0.4.0 source
+In the same environment, change to the root of the extracted 0.5.0 source
 distribution or matching checkout. Do not install `.` from that directory.
 Run the tests against the installed package in isolated Python.
 
@@ -377,7 +377,7 @@ With uv available, run the following in a checkout. The build script stages an e
 
 ```bash
 python scripts/build_dist.py
-python -m pip install --force-reinstall --no-deps dist/flashgliner-0.4.0-py3-none-any.whl
+python -m pip install --force-reinstall --no-deps dist/flashgliner-0.5.0-py3-none-any.whl
 python scripts/test_wheel.py "$version"
 ```
 
@@ -403,7 +403,7 @@ python scripts/test_wheel.py 2.2.2 --write-core-ids "$work/core.txt"
 uv venv --python 3.12 "$work/core"
 py="$work/core/bin/python"
 uv pip install --python "$py" --torch-backend=cpu \
-  dist/flashgliner-0.4.0-py3-none-any.whl "gliner2[local,train]==2.2.2" \
+  dist/flashgliner-0.5.0-py3-none-any.whl "gliner2[local,train]==2.2.2" \
   torch==2.16.0 transformers==5.27.1 kernels==0.19.3 pytest==9.2.0
 uv pip check --python "$py"
 "$py" scripts/test_wheel.py 2.2.2 --check-core-ids "$work/core.txt"
@@ -430,8 +430,8 @@ in separate directories because each build replaces same-named files in
 running the comparison. The script accepts identical inputs.
 
 ```sh
-base=/path/to/baseline/flashgliner-0.3.0-py3-none-any.whl
-trial=/path/to/candidate/flashgliner-0.4.0-py3-none-any.whl
+base=/path/to/baseline/flashgliner-0.4.0-py3-none-any.whl
+trial=/path/to/candidate/flashgliner-0.5.0-py3-none-any.whl
 shasum -a 256 "$base" "$trial"
 python scripts/compare_wheels.py "$base" "$trial"
 ```
