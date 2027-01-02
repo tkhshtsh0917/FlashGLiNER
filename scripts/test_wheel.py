@@ -151,6 +151,18 @@ print(actual, gliner2.__version__)
         )
         ids = check_results(work, version, core_only=core_only)
         if args.write_core_ids:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-O",
+                    "examples/verify_record_training.py",
+                ],
+                cwd=work,
+                env=env,
+                check=True,
+            )
             args.write_core_ids.write_text(ids)
         if core_only:
             if ids != args.check_core_ids.read_text():

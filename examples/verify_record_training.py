@@ -33,7 +33,7 @@ def require(condition, message):
         raise CheckError(message)
 
 
-def make_model():
+def make_model(pool="per_query"):
     words = "[PAD] [UNK] [CLS] [SEP] ( ) , | . north sells tea coffee shop name products".split()
     vocab = {word: i for i, word in enumerate(words + SchemaTransformer.SPECIAL_TOKENS)}
     tokenizer = PreTrainedTokenizerFast(
@@ -58,7 +58,7 @@ def make_model():
     config = ExtractorConfig(
         architecture="boundary",
         attn_implementation="eager",
-        boundary_head={"candidate_pool": "per_query", "pool_size": 64},
+        boundary_head={"candidate_pool": pool, "pool_size": 64},
     )
     # Transformers 5.20 decorates DeBERTa helpers at import time.
     with warnings.catch_warnings():
@@ -215,7 +215,9 @@ def run_updates(*, observe=True):
     torch.manual_seed(42)
     model = make_model().train()
     require(
-        model.boundary_settings.candidate_pool == "per_query" and model.enable_records,
+        getattr(getattr(model, "boundary_settings", None), "candidate_pool", None)
+        == "per_query"
+        and model.enable_records,
         "Need per_query Records",
     )
     sampling = model.processor.sampling_config
@@ -283,7 +285,8 @@ def run_updates(*, observe=True):
         optimizer.step()
         for p, old in zip(witnesses, before, strict=True):
             require(
-                optimizer.state[p]["step"] == step and not torch.equal(old, p),
+                optimizer.state.get(p, {}).get("step") == step
+                and not torch.equal(old, p),
                 prefix + "missing update",
             )
         report[prefix + "weights"] = fingerprint(model.state_dict())
@@ -452,9 +455,9 @@ def main():
     check_match(first, active, "Patched run")
     check_match(first, removed, "After removal")
     route = "standalone" if args.standalone else "package"
-    print(f"GLiNER2 {gliner2.__version__}, CPU, per_query, {route}")
+    print(f"GLiNER2 {gliner2.__version__}, CPU, Boundary, per_query, {route}")
     print("Matched 2 updates in each run (upstream twice, patched, restored).")
-    print("Each run covered 3 groups with 3 anchor and 3 list positives.")
+    print("Each run covered all 3 groups with 3 anchor and 3 list positives.")
 
 
 if __name__ == "__main__":
