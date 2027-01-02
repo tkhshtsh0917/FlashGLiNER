@@ -1,8 +1,10 @@
 """Run the distributed two-update example on CPU with fresh optimizer state."""
 
+import os
+import py_compile
 import random
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -320,3 +322,80 @@ def test_unstable_baseline_stops_before_patch(example, monkeypatch):
     with pytest.raises(SystemExit, match=r"Inconclusive baseline.*differs at initial"):
         example.main()
     assert calls == ["upstream", "upstream"]
+
+
+def test_standalone_reads_source_even_with_matching_bytecode(example, tmp_path):
+    path = tmp_path / "fast_records.py"
+    path.write_bytes(b"revision = 1")
+    stamp = path.stat().st_mtime_ns
+    py_compile.compile(
+        str(path),
+        doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+    )
+    path.write_bytes(b"revision = 2")
+    os.utime(path, ns=(stamp, stamp))
+    assert example.load_patch(path).revision == 2
+
+
+def test_wrong_natural_anchor(example, monkeypatch):
+    rows = example.examples
+
+    def change_anchor(step):
+        for text, row in rows(step):
+            shop = row["record_metadata"]["shop"]
+            shop["anchor"] = "products"
+            shop["fields"]["name"] = {"cardinality": "required_one"}
+            yield text, row
+
+    monkeypatch.setattr(example, "examples", change_anchor)
+    with pytest.raises(example.CheckError, match="update 1 Unexpected Record anchor"):
+        example.run_updates()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_positive_column_outside_loss_row(example, monkeypatch, index):
+    head = example.records.RecordHead
+    assign = head._assign_logits
+
+    def absent_only(*args, **kwargs):
+        logits = assign(*args, **kwargs)
+        logits[index] = logits[index][:, :1]
+        return logits
+
+    monkeypatch.setattr(head, "_assign_logits", absent_only)
+    with pytest.raises(example.CheckError, match="update 1 Positive column outside"):
+        example.run_updates()
+
+
+def test_one_group_without_loss_weight(example, monkeypatch):
+    compute = example.records.compute_group_loss
+    calls = 0
+
+    def unweighted(group, records):
+        nonlocal calls
+        losses = compute(group, records)
+        calls += 1
+        if calls == 2:
+            losses["field_count"] = 0
+        return losses
+
+    monkeypatch.setattr(example.records, "compute_group_loss", unweighted)
+    with pytest.raises(example.CheckError, match="update 2 Unexpected field count"):
+        example.run_updates()
+    assert calls == 3
+
+
+def test_upstream_aliases_do_not_count_as_replacements(example):
+    group, span, bce = example.bindings()
+    noop = SimpleNamespace(
+        _forward_group=group,
+        _span_index=span,
+        _list_field_bce=bce,
+        apply=lambda: None,
+        revert=lambda: None,
+    )
+    with pytest.raises(
+        example.CheckError, match="Expected distinct Record replacements"
+    ):
+        example.compare_patch(noop)

@@ -38,7 +38,19 @@ python -m pip install "flashgliner[train] @ https://github.com/tkhshtsh0917/Flas
 ```
 
 For an [optional attention backend](#optional-attention-backends), replace `train` inside the brackets with an extra name or a combination such as `train,fa2`.
-To verify downloads manually, save the wheel and `SHA256SUMS` from the same release. Compare the output of `shasum -a 256 flashgliner-0.5.0-py3-none-any.whl` with the wheel entry in that file.
+
+For local downloads, save `SHA256SUMS` from the same release. If you have
+both the wheel and `flashgliner-0.5.0.tar.gz`, run this command in the
+download directory before installing or unpacking either file.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+Continue only if both files report `OK`. If you downloaded just one file,
+compare its digest with the entry for that filename in `SHA256SUMS`.
+Use `shasum -a 256 flashgliner-0.5.0-py3-none-any.whl` for the wheel or
+`shasum -a 256 flashgliner-0.5.0.tar.gz` for the source distribution.
 
 ## From the source directory
 

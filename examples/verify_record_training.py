@@ -164,9 +164,10 @@ def observed_forward(model, batch):
             events.append((kind, result))
         elif kind in GOLD:
             key = "target_cols" if kind == "name" else "positive_cols"
-            events.append((kind, list(frame.f_locals[key])))
+            width = frame.f_locals["logits_row"].shape[-1]
+            events.append((kind, list(frame.f_locals[key]), width))
         elif kind == "loss":
-            events.append((kind, frame.f_locals["group"]))
+            events.append((kind, frame.f_locals["group"], result.get("field_count")))
 
     sys.setprofile(observe)
     try:
@@ -193,6 +194,14 @@ def check_groups(batch, events):
         )
         names = [f.name for f in group.field_specs]
         require(len(names) == 2 and set(names) == set(GOLD), "Unexpected fields")
+        anchor = group.field_specs[names.index("name")]
+        anchor_id = group.spec.anchor_query_id
+        require(
+            anchor.is_anchor
+            and anchor.query_id == anchor_id == targets[0].anchor_query_id,
+            "Unexpected Record anchor",
+        )
+        require(end[2] == len(GOLD), "Unexpected field count")
         for j, field in enumerate(group.field_specs):
             name = field.name
             target = targets[0].field_for_query(field.query_id)
@@ -203,10 +212,11 @@ def check_groups(batch, events):
             index = {s: k for k, s in enumerate(spans)}
             require(calls[j] == ("span", index), "Unexpected span index")
             require(GOLD[name] in index, "Gold outside candidate pool")
-            require(
-                calls[j + 2] == (name, [index[GOLD[name]] + 1]),
-                "Incorrect positive column",
-            )
+            column = index[GOLD[name]] + 1
+            loss_call = calls[j + 2]
+            require(loss_call[:2] == (name, [column]), "Incorrect positive column")
+            # Column zero is ABSENT. A loss can return normally without a valid positive.
+            require(1 <= column < loss_call[2], "Positive column outside loss row")
 
 
 def run_updates(*, observe=True):
@@ -311,16 +321,25 @@ def load_patch(file):
     )
     spec = importlib.util.spec_from_file_location("fast_records", file)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # -B prevents writes but can still read stale bytecode for a same-size edit.
+    code = compile(file.read_bytes(), str(file), "exec", dont_inherit=True)
+    exec(code, vars(module))
     return module
 
 
 def compare_patch(module):
     original = bindings()
+    keep_bce = gliner2.__version__ == "2.1.0"
     expected = (
         module._forward_group,
         module._span_index,
-        original[2] if gliner2.__version__ == "2.1.0" else module._list_field_bce,
+        original[2] if keep_bce else module._list_field_bce,
+    )
+    require(
+        expected[0] is not original[0]
+        and expected[1] is not original[1]
+        and (keep_bce or expected[2] is not original[2]),
+        "Expected distinct Record replacements",
     )
     module.apply()
     try:

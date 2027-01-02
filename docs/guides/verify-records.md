@@ -20,6 +20,12 @@ needs access to dependencies. The comparison itself can run offline.
 
 ### Installed package
 
+Check both downloads first. Continue only if both files report `OK`.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
 ```sh
 python -m pip install "./flashgliner-0.5.0-py3-none-any.whl[train]" "gliner2==2.2.2" torch==2.14.1 transformers==5.20.2
 tar -xzf flashgliner-0.5.0.tar.gz
@@ -35,7 +41,12 @@ directory off the import path, so the script checks the installed package.
 
 Use a separate environment without FlashGLiNER installed. Run this before
 copying the same `fast_records.py` into a [notebook](training.md#use-a-single-file-in-colab).
-The path names executable Python code. Use a trusted copy.
+The script reads the specified Python source directly, even if cached
+bytecode exists. Use a trusted copy.
+
+For this route, run `shasum -a 256 flashgliner-0.5.0.tar.gz` and compare
+the digest with the archive entry in `SHA256SUMS`. Continue only if they
+match. You can skip the wheel download.
 
 ```sh
 python -m pip install "gliner2[local,train]==2.2.2" torch==2.14.1 transformers==5.20.2
@@ -77,11 +88,14 @@ first update's weights and AdamW state for the second.
 
 Each row contains one natural shop Record. The script checks the anchor
 (`name`) and list (`products`) against known word spans and positive
-columns. It requires both field losses and a completed group loss per row.
+columns. The anchor must agree with the schema and the target. Each
+positive column must exist in the row passed to the loss. The group
+must report two fields contributing to the loss for each example.
 A natural Record can have zero object loss. Field counts or nonzero
 gradients alone cannot establish that the right positives were used.
 
-The script checks installation of `forward_group` and `_span_index`.
+The script checks that `forward_group` and `_span_index` actually change
+to the expected replacements.
 On GLiNER2 2.2.0 and 2.2.2 it also checks `_list_field_bce`. GLiNER2
 2.1.0 keeps its own list loss. A temporary Python profiler observes these
 calls during the forward pass. Run without a debugger or other profiler.
