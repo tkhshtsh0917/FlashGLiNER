@@ -1,12 +1,19 @@
 """Offline CPU comparison for a natural Record with one anchor and one list."""
 
+import argparse
 import hashlib
+import importlib.util
 import json
+import os
 import random
+import re
+import subprocess
 import sys
 import warnings
 from dataclasses import fields, is_dataclass
+from pathlib import Path
 
+import gliner2
 import numpy as np
 import torch
 from gliner2 import AutoExtractor, ExtractorConfig
@@ -17,9 +24,13 @@ from tokenizers.models import WordLevel
 from transformers import DebertaV2Config, PreTrainedTokenizerFast
 
 
+class CheckError(Exception):
+    """Only report fixed stage names to the caller."""
+
+
 def require(condition, message):
     if not condition:
-        raise RuntimeError(message)
+        raise CheckError(message)
 
 
 def make_model():
@@ -242,7 +253,10 @@ def run_updates(*, observe=True):
             torch.are_deterministic_algorithms_enabled(),
             "Enable deterministic algorithms",
         )
-        output = observed_forward(model, batch) if observe else model(batch)
+        try:
+            output = observed_forward(model, batch) if observe else model(batch)
+        except CheckError as error:
+            raise CheckError(prefix + str(error)) from error
         c = output.candidates
         report[prefix + "candidates"] = fingerprint(
             (c.indices, c.valid_mask, c.pair_logits[c.valid_mask])
@@ -278,3 +292,175 @@ def run_updates(*, observe=True):
             (random.getstate(), np.random.get_state(), torch.get_rng_state())
         )
     return report
+
+
+def load_patch(file):
+    if file is None:
+        require(
+            importlib.util.find_spec("flashgliner") is not None,
+            "Install the wheel or use --standalone",
+        )
+        from flashgliner import fast_records
+
+        return fast_records
+    require(
+        file.is_file() and file.suffix == ".py", "Expected a standalone Python file"
+    )
+    spec = importlib.util.spec_from_file_location("fast_records", file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def compare_patch(module):
+    original = bindings()
+    expected = (
+        module._forward_group,
+        module._span_index,
+        original[2] if gliner2.__version__ == "2.1.0" else module._list_field_bce,
+    )
+    module.apply()
+    try:
+        require(bindings() == expected, "Incomplete Record installation")
+        active = run_updates()
+        require(bindings() == expected, "Record bindings changed")
+    finally:
+        module.revert()
+    require(
+        bindings() == original and not hasattr(records, "_flashgliner_record_owner"),
+        "Removal failed",
+    )
+    try:
+        return active, run_updates()
+    except CheckError as error:
+        raise CheckError(f"After removal: {error}") from error
+
+
+def worker(stage, file):
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    require(
+        callable(getattr(torch, "nonzero_static", None)),
+        "Requires torch.nonzero_static",
+    )
+    require(gliner2.__version__ in ("2.1.0", "2.2.0", "2.2.2"), "Unsupported GLiNER2")
+    require(
+        not hasattr(records, "_flashgliner_record_owner")
+        and all(fn.__globals__ is vars(records) for fn in bindings()),
+        "Start without a Record patch",
+    )
+    if stage == "upstream":
+        return [run_updates()]
+    original = bindings()
+    module = load_patch(file)
+    require(bindings() == original, "Import changed Record bindings")
+    return compare_patch(module)
+
+
+def check_match(reference, actual, stage):
+    require(reference.keys() == actual.keys(), f"{stage} incomplete comparison")
+    for key, value in reference.items():
+        require(value == actual[key], f"{stage} differs at {key}")
+
+
+def launch(stage, file=None):
+    # Re-enter through an isolated interpreter, even from a source checkout.
+    cmd = [
+        sys.executable,
+        "-I",
+        "-B",
+        *(["-O"] if sys.flags.optimize else []),
+        str(Path(__file__).resolve()),
+        "--worker",
+        stage,
+    ]
+    if file is not None:
+        cmd.extend(["--standalone", str(file)])
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env={
+            **os.environ,
+            "HF_HUB_OFFLINE": "1",
+            "CUDA_VISIBLE_DEVICES": "",
+            "OMP_NUM_THREADS": "1",
+            "TOKENIZERS_PARALLELISM": "false",
+        },
+    )
+    if result.returncode:
+        detail = result.stderr.splitlines()[-1] if result.stderr else ""
+        if not detail.startswith("Check failed: "):
+            detail = "Child process failed. Check dependencies and model setup."
+        raise CheckError(f"{stage} — {detail}")
+    try:
+        reports = json.loads(result.stdout)
+    except ValueError:
+        raise CheckError(f"{stage} invalid worker output") from None
+    sections = (
+        "input",
+        "targets",
+        "candidates",
+        "loss",
+        "gradients",
+        "weights",
+        "optimizer",
+        "random state",
+    )
+    keys = {"initial", *(f"update {i} {k}" for i in (1, 2) for k in sections)}
+    expected = 1 if stage == "upstream" else 2
+    require(
+        isinstance(reports, list)
+        and len(reports) == expected
+        and all(
+            isinstance(r, dict)
+            and r.keys() == keys
+            and all(
+                isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v)
+                for v in r.values()
+            )
+            for r in reports
+        ),
+        f"{stage} incomplete run",
+    )
+    return reports
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--standalone",
+        type=Path,
+        help="Path to a trusted fast_records.py instead of the installed package",
+    )
+    parser.add_argument(
+        "--worker", choices=["upstream", "patched"], help=argparse.SUPPRESS
+    )
+    args = parser.parse_args()
+    if args.worker:
+        print(json.dumps(worker(args.worker, args.standalone)))
+        return
+
+    try:
+        (first,) = launch("upstream")
+        (second,) = launch("upstream")
+        check_match(first, second, "Upstream repeat")
+    except CheckError as error:
+        raise SystemExit(f"Inconclusive baseline — {error}") from None
+    active, removed = launch("patched", args.standalone)
+    check_match(first, active, "Patched run")
+    check_match(first, removed, "After removal")
+    route = "standalone" if args.standalone else "package"
+    print(f"GLiNER2 {gliner2.__version__}, CPU, per_query, {route}")
+    print("Matched 2 updates in each run (upstream twice, patched, restored).")
+    print("Each run covered 3 groups with 3 anchor and 3 list positives.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except CheckError as error:
+        sys.exit(f"Check failed: {error}")
+    except subprocess.TimeoutExpired:
+        sys.exit("Incomplete run. Worker exceeded 180 seconds.")
