@@ -59,6 +59,7 @@ The checks cover the following cases.
 | Relations | Ordered metadata, proposal tensors and gradients over randomized masks, spans and ties. |
 | Records | Ordered decoded fields, probabilities, repeated spans, nearby thresholds, exclusive fields, empty inputs and per-sample cache lifetime. |
 | [Inference diagnostics](api.md#inferencediagnostics) | Ordered predictions, empty and nonempty pair batches, per-sample score reuse, delegated groups and session cleanup. |
+| [Two training updates](../guides/verify-records.md) | Tiny DeBERTa-v2 and ModernBERT models, known Record positives, observation on and off, skipped groups, incomplete installation, missing updates and restoration. |
 | [Comparison example](../guides/compare.md) | Same ten calls with normal and optimized Python code, both pools, two thresholds, deliberate differences and invalid outputs. |
 | DeBERTa | A two-layer DeBERTa-v2 with random weights and a local tokenizer. Check both candidate pools, inference output, adapter coverage, restoration, loss and gradient bytes, and rejection of Span models. |
 | Installation | All switch combinations with and without the patch, exception cleanup, duplicate owners and common overrides. |
@@ -409,7 +410,7 @@ uv pip check --python "$py"
 ```
 
 The second command that runs `test_wheel.py` checks the five package
-versions against `uv.lock` and requires the same named core cases.
+versions against `uv.lock` inside the isolated Python process and requires the same named core cases.
 This comparison checks coverage. Each environment compares predictions
 against its own GLiNER2 baseline.
 
@@ -418,7 +419,7 @@ against its own GLiNER2 baseline.
 This comparison requires the [CPU checkpointing environment](../install.md#checkpointing-trials)
 with GLiNER2 2.2.2, PyTorch 2.14.1, Transformers 5.20.2 and pytest 9.2.0.
 The script applies the Record patch to **both** wheels. It checks for
-changes between releases. Use a separate unpatched run to isolate the
+changes between releases. Use a [separate unpatched run](../guides/verify-records.md) to isolate the
 effect of the Record patch. The script runs the baseline wheel with all 25 layers checkpointed. It
 compares the candidate's full, fixed 14-layer and AUTO runs against that
 same baseline.

@@ -13,6 +13,7 @@ nav = [
     { "Models and attention" = "guides/compatibility.md" },
     { "Compare one request" = "guides/compare.md" },
     { "Extract relations and Records" = "guides/inference.md" },
+    { "Compare two updates" = "guides/verify-records.md" },
     { "Train with Records" = "guides/training.md" },
     { "Verify selective checkpointing" = "guides/checkpointing.md" },
   ] },

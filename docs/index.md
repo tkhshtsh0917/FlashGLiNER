@@ -23,6 +23,7 @@ Reduce repeated reads from the GPU when training with Records or extracting rela
 | Check output and choose settings to time | [Compare one request](guides/compare.md) | Two CPU examples using public checkpoints |
 | Extract relations or structured fields | [Inference context](guides/inference.md) | One idle boundary extractor |
 | Find out which adapters handled a request | [Trace one request](guides/inference.md#trace-one-request) | Optional counts for a serial session |
+| Verify the Record patch before training | [Compare two updates](guides/verify-records.md) | Offline CPU check with the package or one file |
 | Train on examples with Records | [Record patch](guides/training.md) | All Record heads in one process |
 | Experiment with activation checkpointing | [Compare recomputation modes](guides/checkpointing.md) | [Trial setup](install.md#checkpointing-trials) for one 25-layer ModernBERT trainer |
 | Check an existing integration | [Verification](reference/verification.md) | CPU regression tests and A100 inference checks |

@@ -80,6 +80,15 @@ Concurrent requests within a diagnostic session are unsupported.
 `fast_records.apply()` installs a process-wide patch. `fast_records.revert()` restores the functions owned by that copy. Both return `None`. Nested ownership is unsupported. A different copy attempting to install, an unsupported version, a missing PyTorch operation or a conflicting replacement raises `RuntimeError`.
 
 See [training](../guides/training.md) for the recommended lifetime and notebook setup.
+[Compare two updates](../guides/verify-records.md) to verify installation, execution and removal.
+
+## Compatibility planning
+
+For 1.0 we plan to preserve the documented inference context and session
+attributes, the existing diagnostic counters and their units, and the
+single-owner Record patch including standalone use. The comparison
+scripts, their output, private GLiNER2 bindings and exact error messages
+can change between releases. Checkpointing remains experimental.
 
 ## Checkpointing trial
 

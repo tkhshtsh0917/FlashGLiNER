@@ -8,7 +8,8 @@ you nothing about the time saved.
 
 [Install the release wheel](../install.md#from-github-releases) with
 `gliner2==2.2.2` in a fresh environment. Download the matching source
-distribution from the same release and verify both files against
+distribution (`flashgliner-0.5.0.tar.gz`) from the same release. GitHub’s
+automatic source archives have different checksums. Verify both files against
 `SHA256SUMS`. Copy
 [`examples/verify_inference.py`](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/examples/verify_inference.py)
 from the unpacked source distribution next to your script. The wheel installs the library only.
@@ -146,6 +147,13 @@ Keep GLiNER2's default `strict_extraction=True`. With `False`, GLiNER2
 can turn a decoding error into an empty prediction (`{}`). If the
 baseline is also empty, the comparison can pass despite the error.
 
+Strict extraction covers decoding. GLiNER2 can still warn about a failed
+transformation and substitute an input during preprocessing. If you see
+a preprocessing warning or a substituted row, pause the comparison and
+timing even when all predictions match. Inspect the original request first.
+
+Set `include_spans=True` and `include_confidence=True` in the extraction
+call so both positions and scores are part of the comparison.
 Pass an idle, unwrapped boundary extractor in evaluation mode. Replace
 `request` with a function that calls its argument once and returns the
 full prediction dictionary or list. Use identical inputs, schema, order,

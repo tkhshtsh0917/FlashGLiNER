@@ -2,6 +2,9 @@
 
 The Record patch collects candidate masks and spans for all fields in one group together. It reuses the resulting Python spans during loss calculation. On supported 2.2 releases it also derives list-loss indices from the target columns.
 
+[Compare two updates offline](verify-records.md) before trying the patch
+on your training job. Choose either the package or the standalone file.
+
 ## Use the package
 
 Use a dedicated process and a boundary model with `candidate_pool="per_query"`. The patch affects **all Record heads in the process** until you remove it. Shared-pool models use GLiNER2's dense Record path.
@@ -74,7 +77,8 @@ fast_records.apply()
 try:
     with checkpoint_trial(trainer, Policy(), expected_batches=1) as counts:
         trainer.train(train_data=train_data)
-    assert counts.completed == {25: 1}
+    if counts.completed != {25: 1}:
+        raise RuntimeError("Expected one completed batch with all 25 layers")
 finally:
     fast_records.revert()
 ```

@@ -18,7 +18,12 @@ checkpoint, tokenizer, schema and attention backend.
 Entity-only requests do not use these optimizations. Keep the checkpoint's
 candidate pool. Changing it can change predictions.
 
-**New in 0.4.0.** [Compare one request](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/docs/guides/compare.md)
+**New in 0.5.0.** [Compare two Record training updates](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.5.0/docs/guides/verify-records.md)
+on CPU before starting a training job. Check known positives, gradients,
+AdamW updates and removal with either the package or the standalone file.
+The example runs offline after installation.
+
+For inference, [compare one request](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/docs/guides/compare.md)
 with GLiNER2 before choosing settings to time. The
 [example](https://github.com/tkhshtsh0917/FlashGLiNER/blob/v0.4.0/examples/verify_inference.py)
 checks ordered output with default adapters, with group decoding and
