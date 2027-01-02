@@ -11,3 +11,4 @@ include tests/checkpointing/test_supervision.py
 include flashgliner/checkpointing/__init__.py flashgliner/checkpointing/policy.py flashgliner/checkpointing/trainer.py
 include tests/checkpointing/__init__.py tests/checkpointing/conftest.py tests/checkpointing/test_loop.py tests/checkpointing/test_policy.py tests/checkpointing/test_resume.py tests/checkpointing/test_safety.py tests/checkpointing/test_training.py
 include flashgliner/checkpointing/_auxiliary.py tests/checkpointing/test_auxiliary.py
+include tests/test_record_training.py examples/verify_record_training.py

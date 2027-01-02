@@ -44,6 +44,7 @@ TESTS = {
         "test_extraction",
         "test_deberta",
         "test_training",
+        "test_record_training",
         "checkpointing/__init__",
         "checkpointing/conftest",
         "checkpointing/test_auxiliary",
@@ -56,7 +57,7 @@ TESTS = {
         "checkpointing/test_training",
     )
 }
-EXAMPLES = {"examples/verify_inference.py"}
+EXAMPLES = {"examples/verify_inference.py", "examples/verify_record_training.py"}
 LICENSES = {"LICENSE", "LICENSE-gliner2"}
 SOURCE = (
     MODULES
