@@ -6,23 +6,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
-from importlib.metadata import version as installed_version
 from pathlib import Path
 from xml.etree import ElementTree
 
 from build_dist import EXAMPLES, ROOT, STEM, TESTS, check_sdist, check_wheel
 
 CORE = sorted(name for name in TESTS if name.startswith("tests/test_"))
-
-
-def check_core_pins():
-    lock = tomllib.loads((ROOT / "uv.lock").read_text())
-    pins = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
-    for name in ("gliner2", "torch", "transformers", "kernels", "pytest"):
-        actual = installed_version(name).split("+")[0]
-        if actual != pins[name]:
-            raise SystemExit(f"Expected {name}=={pins[name]}, installed {actual}")
 
 
 def check_results(work, version, *, core_only):
@@ -75,8 +64,6 @@ def main():
     core_only = args.check_core_ids is not None
     if (core_only or args.write_core_ids) and version != "2.2.2":
         parser.error("The cross-stack check requires GLiNER2 2.2.2")
-    if core_only:
-        check_core_pins()
 
     sdist = ROOT / "dist" / f"{STEM}.tar.gz"
     wheel = ROOT / "dist" / f"{STEM}-py3-none-any.whl"
@@ -105,6 +92,14 @@ def main():
                 "-c",
                 """
 import sys, sysconfig, pathlib, importlib.metadata, zipfile
+if sys.argv[4]:
+    import tomllib
+    lock = tomllib.loads(pathlib.Path(sys.argv[4]).read_text())
+    pins = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+    for name in ("gliner2", "torch", "transformers", "kernels", "pytest"):
+        installed = importlib.metadata.version(name).split("+")[0]
+        if installed != pins[name]:
+            raise SystemExit(f"Expected {name}=={pins[name]}, installed {installed}")
 import gliner2, flashgliner
 expected = pathlib.Path(sysconfig.get_path("purelib")) / "flashgliner"
 actual = pathlib.Path(flashgliner.__file__).resolve().parent
@@ -121,6 +116,7 @@ print(actual, gliner2.__version__)
                 version,
                 STEM.split("-", 1)[1],
                 str(wheel),
+                str(ROOT / "uv.lock") if core_only else "",
             ],
             cwd=work,
             env=env,

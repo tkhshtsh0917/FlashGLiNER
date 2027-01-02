@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 import torch
 from gliner2 import AutoExtractor, ExtractorConfig
+from gliner2.models.boundary.relations import TypedRelationPairGenerator
 from gliner2.processor import SchemaTransformer
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -259,8 +260,12 @@ def test_comparison_example(compare_request, pool, threshold):
     model = make_model(pool)
     schema = shop_schema(model)
     calls = []
+    observed = []
+    original = model.relation_pair_generator
 
     def request(extractor):
+        if extractor.relation_pair_generator is not original:
+            observed.append(extractor.relation_pair_generator._counts is not None)
         calls.append(extractor)
         return extractor.extract(
             TEXT,
@@ -272,6 +277,7 @@ def test_comparison_example(compare_request, pool, threshold):
 
     default, grouped = compare_request(model, request)
     assert calls == [model] * 10
+    assert observed == [False, True, False, True]
     assert not default["group_decode"] and grouped["group_decode"]
     assert default["counts"]["eligible_groups"] == 0
     for report in (default, grouped):
@@ -297,6 +303,7 @@ def test_comparison_example(compare_request, pool, threshold):
         (2, 1, RuntimeError, "Upstream results differ"),
         (3, "order", ValueError, "group_decode=False, diagnostics=False"),
         (4, 1, ValueError, "after removing"),
+        (5, "key order", ValueError, "diagnostics=True"),
         (5, float("inf"), ValueError, "diagnostics=True"),
         (7, "span", ValueError, "group_decode=True, diagnostics=False"),
         (9, 0.51, ValueError, "group_decode=True, diagnostics=True"),
@@ -316,6 +323,8 @@ def test_comparison_stops_at_first_difference(
         if calls == position:
             if change == "order":
                 items.reverse()
+            elif change == "key order":
+                items[0] = dict(reversed(items[0].items()))
             elif change == "span":
                 items[0]["span"][0] += 1
             else:
@@ -352,3 +361,23 @@ def test_comparison_propagates_errors_and_checks_status(compare_request, extract
     with pytest.raises(ValueError, match="adapter status"):
         compare_request(extractor, toggle)
     assert extractor.relation_pair_generator is original
+
+
+def test_comparison_detects_fallback_only(compare_request, extractor):
+    calls = 0
+
+    def request(model):
+        nonlocal calls
+        calls += 1
+        if calls == 5:
+            with patch.object(
+                TypedRelationPairGenerator, "generate_batched", return_value=[]
+            ):
+                model.relation_pair_generator.generate_batched(
+                    None, [], [], routing=object(), compact=True
+                )
+        return {}
+
+    with pytest.raises(ValueError, match="adapter status"):
+        compare_request(extractor, request)
+    assert calls == 6
